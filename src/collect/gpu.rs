@@ -121,6 +121,7 @@ pub fn collect() -> Vec<Section> {
                 driver_age(&mut drv, "Release date", date);
             }
             drv.kv_opt("Driver build", adlx::get(info, "", "driver_version"));
+            drv.kv("ADLX in the driver", adlx::version().unwrap_or_else(|| "version not reported (only basic data is read)".into()));
         }
         if let Some(v) = vc {
             if a.vendor_id == 0x10DE {

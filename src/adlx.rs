@@ -57,6 +57,7 @@ unsafe extern "C" {
     fn pc_adlx_init(err: *mut c_char, errlen: i32) -> i32;
     fn pc_adlx_gpu_count() -> i32;
     fn pc_adlx_gpu_info(idx: i32, cb: KvCb, ctx: *mut c_void);
+    fn pc_adlx_version(out: *mut c_char, len: i32);
     fn pc_adlx_gpu_metrics(idx: i32, out: *mut GpuMetrics) -> i32;
     fn pc_adlx_tuning_caps(idx: i32, cb: KvCb, ctx: *mut c_void);
     fn pc_adlx_displays(cb: KvCb, ctx: *mut c_void);
@@ -113,6 +114,16 @@ pub fn init() -> Result<(), String> {
         }
     })
     .clone()
+}
+
+/// The ADLX version in the AMD driver ("1.4.0.86"), if ADLX works and the driver says.
+/// Functions newer than this are not called (see `adlx_at_least` in the shim).
+pub fn version() -> Option<String> {
+    init().ok()?;
+    let mut buf = [0 as c_char; 64];
+    unsafe { pc_adlx_version(buf.as_mut_ptr(), buf.len() as i32) };
+    let v = unsafe { CStr::from_ptr(buf.as_ptr()) }.to_string_lossy().into_owned();
+    (!v.is_empty()).then_some(v)
 }
 
 pub fn gpu_count() -> usize {

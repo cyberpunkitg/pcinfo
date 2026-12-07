@@ -216,6 +216,26 @@ fn nvtest(o: &mut dyn std::io::Write) {
     }
 }
 
+/// AMD part of `--hwtest`: the driver's ADLX version and what ADLX says about each GPU, one
+/// GPU at a time (a crash inside the driver then shows which call it was).
+fn adlxtest(o: &mut dyn std::io::Write) {
+    if !hw::gpus().iter().any(|g| g.vendor == hw::Vendor::Amd) {
+        return put(o, "adlx: no AMD GPU\n");
+    }
+    if let Err(e) = adlx::init() {
+        return put(o, format!("adlx: {e}\n"));
+    }
+    put(o, format!("adlx version in the driver: {}\n", adlx::version().as_deref().unwrap_or("not reported")));
+    for i in 0..adlx::gpu_count() {
+        put(o, format!("adlx gpu {i}: info\n"));
+        for (sec, k, v) in adlx::gpu_info(i) {
+            put(o, format!("  {sec}{}{k} = {v}\n", if sec.is_empty() { "" } else { "." }));
+        }
+        put(o, format!("adlx gpu {i}: metrics\n"));
+        put(o, format!("  {:?}\n", adlx::metrics(i)));
+    }
+}
+
 /// `pcinfo --hwtest <file>`: what PC Info finds and reads on this machine, for checking it
 /// on hardware we do not have here. The first line names the version; the file is written
 /// part by part (each part starts with "==", the last line is "== done"), so a crash
@@ -246,6 +266,8 @@ fn hwtest(path: &str) {
     );
     put(o, "== hardware\n");
     put(o, hw::describe());
+    put(o, "== amd adlx\n");
+    adlxtest(o);
     put(o, "== nvidia\n");
     nvtest(o);
     put(o, "== cpu\n");

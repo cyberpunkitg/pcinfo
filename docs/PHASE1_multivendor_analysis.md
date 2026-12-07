@@ -238,3 +238,18 @@ RuntimePowerManagement есть и у настольной RX 9070 XT, поэт�
   `--hwtest` берут данные только у провайдера; `is_amd()` больше нигде не нужен.
 - `hw::gpus()` ищет узлы видеокарт только среди устройств класса Display (быстро), у `Gpu` есть адрес PCI.
 - На ПК с AMD имена датчиков, заметки и вкладки не изменились (проверено `--hwtest` и `--dump`).
+
+## 12. Вылет на ноутбуке с Radeon 660M (0.1.4 → 0.1.5, 2026-12-07)
+
+Ноутбук девушки: встроенная Radeon 660M (Ryzen 6000). `crash.log`: access violation в `pc_adlx_gpu_info`
+(`native/adlx_shim.cpp`, вызов `IADLXGPU3::VRAMBitRate`, чтение адреса `0xFFFF…FFFF`; адрес разобран по pdb через
+dbghelp). Драйвер отдал интерфейс `IADLXGPU3` с другим набором функций, чем в нашем SDK 2.0: вызов функции из
+«хвоста» таблицы попал в чужой код и испортил объект, следующий вызов упал. Макрос `ADLX_SUCCEEDED` из SDK ещё и
+вызывал функцию до трёх раз при ошибке.
+
+Исправление: шим спрашивает версию ADLX у драйвера (`ADLXQueryFullVersion`) и вызывает интерфейсы-расширения
+только начиная с их «Minimum version» из справки AMD (GPU1, TuningServices1, DisplayServices2 — 1.2; Metrics1 — 1.3;
+GPU2, Metrics2, ManualPowerTuning1 — 1.4; GPU3, Metrics3 — 1.5). `HighestVRAMBandwidth` — с 1.5.0.124 (проверено на
+Adrenalin 26.11.2, который сообщает ADLX 1.5.0.124 — старше SDK 2.0), `VRAMBitRate`/`VRAMBandwidth` больше не
+вызываются (нигде не показывались). Свой `ADLX_SUCCEEDED` вызывает функцию один раз. Версия видна на вкладке GPU
+(«ADLX in the driver») и в `--hwtest` (часть `== amd adlx`). На ПК вывод `--dump` не изменился, кроме этой строки.

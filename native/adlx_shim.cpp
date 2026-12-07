@@ -36,6 +36,14 @@
 
 using namespace adlx;
 
+// ADLX's own ADLX_SUCCEEDED / ADLX_FAILED name their argument up to three times, so a call
+// that failed ran three times (a getter, or a setter when tuning). These run it once.
+static inline bool adlx_ok(ADLX_RESULT r) { return r == ADLX_OK || r == ADLX_ALREADY_ENABLED || r == ADLX_ALREADY_INITIALIZED; }
+#undef ADLX_SUCCEEDED
+#undef ADLX_FAILED
+#define ADLX_SUCCEEDED(x) adlx_ok(x)
+#define ADLX_FAILED(x) (!adlx_ok(x))
+
 typedef void (*pc_kv_cb)(void* ctx, const char* section, const char* key, const char* value);
 
 struct PcGpuMetrics {
@@ -50,6 +58,19 @@ static ADLXTerminate_Fn g_term = nullptr;
 static IADLXGPUListPtr g_gpus;
 static IADLXPerformanceMonitoringServicesPtr g_perf;
 static bool g_incompatible = false;
+// The driver's ADLX version (ADLX_MAKE_FULL_VER), 0 if it does not say.
+static adlx_uint64 g_version = 0;
+
+// The driver's ADLX is at least this version. An interface newer than the driver's ADLX, or
+// a function added to one later, must not be called: an older driver can hand out an
+// interface of the same name with fewer functions, and calling past its end runs unrelated
+// code. (A Radeon 660M laptop crashed in IADLXGPU3::VRAMBitRate this way.) The versions
+// are the "Minimum version" of AMD's ADLX reference, or the oldest driver a function was
+// seen working on; when the driver does not report its version, only the original
+// interfaces are used. (Adrenalin 26.11.2 reports ADLX 1.5.0.124, older than this SDK's 2.0.)
+static bool adlx_at_least(unsigned major, unsigned minor, unsigned release = 0, unsigned build = 0) {
+    return g_version >= ADLX_MAKE_FULL_VER(major, minor, release, build);
+}
 
 static IADLXGPUPtr gpu_at(int idx) {
     IADLXGPUPtr g;
@@ -97,9 +118,22 @@ int pc_adlx_init(char* err, int errlen) {
         g_sys = nullptr;
         return (int)r;
     }
+    auto query_version = (ADLXQueryFullVersion_Fn)GetProcAddress(g_dll, ADLX_QUERY_FULL_VERSION_FUNCTION_NAME);
+    if (!query_version || ADLX_FAILED(query_version(&g_version))) g_version = 0;
     g_sys->GetGPUs(&g_gpus);
     g_sys->GetPerformanceMonitoringServices(&g_perf);
     return 0;
+}
+
+// The driver's ADLX version ("1.4.0.86"), or "" if unknown.
+void pc_adlx_version(char* out, int len) {
+    std::lock_guard<std::mutex> l(g_lock);
+    if (!g_version) {
+        if (len > 0) out[0] = 0;
+        return;
+    }
+    snprintf(out, len, "%u.%u.%u.%u", (unsigned)(g_version >> 48) & 0xFFFF, (unsigned)(g_version >> 32) & 0xFFFF,
+             (unsigned)(g_version >> 16) & 0xFFFF, (unsigned)g_version & 0xFFFF);
 }
 
 int pc_adlx_gpu_count() {
@@ -118,7 +152,8 @@ void pc_adlx_gpu_info(int idx, pc_kv_cb cb, void* ctx) {
     adlx_uint u = 0;
     const char* sec = "";
     if (ADLX_SUCCEEDED(g->Name(&p))) kv(cb, ctx, sec, "name", s(p));
-    IADLXGPU1Ptr g1(g);
+    IADLXGPU1Ptr g1;
+    if (adlx_at_least(1, 2)) g1 = IADLXGPU1Ptr(g);
     if (g1 && ADLX_SUCCEEDED(g1->ProductName(&p))) kv(cb, ctx, sec, "product_name", s(p));
     if (ADLX_SUCCEEDED(g->VendorId(&p))) kv(cb, ctx, sec, "vendor_id", s(p));
     if (ADLX_SUCCEEDED(g->DeviceId(&p))) kv(cb, ctx, sec, "device_id", s(p));
@@ -144,7 +179,8 @@ void pc_adlx_gpu_info(int idx, pc_kv_cb cb, void* ctx) {
         }
         if (ADLX_SUCCEEDED(g1->PCIBusLaneWidth(&u))) kv(cb, ctx, sec, "bus_lanes", num(u));
     }
-    IADLXGPU2Ptr g2(g);
+    IADLXGPU2Ptr g2;
+    if (adlx_at_least(1, 4)) g2 = IADLXGPU2Ptr(g);
     if (g2) {
         if (ADLX_SUCCEEDED(g2->AMDSoftwareVersion(&p))) kv(cb, ctx, sec, "amd_software_version", s(p));
         if (ADLX_SUCCEEDED(g2->AMDSoftwareEdition(&p))) kv(cb, ctx, sec, "amd_software_edition", s(p));
@@ -163,11 +199,15 @@ void pc_adlx_gpu_info(int idx, pc_kv_cb cb, void* ctx) {
             kv(cb, ctx, sec, "luid", b);
         }
     }
-    IADLXGPU3Ptr g3(g);
+    IADLXGPU3Ptr g3;
+    if (adlx_at_least(1, 5)) g3 = IADLXGPU3Ptr(g);
     if (g3) {
         if (ADLX_SUCCEEDED(g3->MicroArchitecture(&p))) kv(cb, ctx, sec, "micro_architecture", s(p));
-        if (ADLX_SUCCEEDED(g3->VRAMBitRate(&u))) kv(cb, ctx, sec, "vram_bit_rate", num(u));
-        if (ADLX_SUCCEEDED(g3->VRAMBandwidth(&u))) kv(cb, ctx, sec, "vram_bandwidth", num(u));
+    }
+    // Peak VRAM bandwidth (GPU tab), seen working from ADLX 1.5.0.124. VRAMBitRate and
+    // VRAMBandwidth are not called: nothing shows them, and VRAMBitRate is where the 660M
+    // laptop crashed.
+    if (g3 && adlx_at_least(1, 5, 0, 124)) {
         if (ADLX_SUCCEEDED(g3->HighestVRAMBandwidth(&u))) kv(cb, ctx, sec, "vram_bandwidth_max", num(u));
     }
     if (g_incompatible) kv(cb, ctx, sec, "incompatible_driver", "1");
@@ -202,20 +242,32 @@ int pc_adlx_gpu_metrics(int idx, PcGpuMetrics* out) {
     INT(IsSupportedGPUFanSpeed, GPUFanSpeed, fan_rpm)
     INT(IsSupportedGPUVRAM, GPUVRAM, vram_mb)
     INT(IsSupportedGPUVoltage, GPUVoltage, voltage_mv)
-    IADLXGPUMetricsSupport1Ptr sup1(sup);
-    IADLXGPUMetrics1Ptr m1(m);
+    IADLXGPUMetricsSupport1Ptr sup1;
+    IADLXGPUMetrics1Ptr m1;
+    if (adlx_at_least(1, 3)) {
+        sup1 = IADLXGPUMetricsSupport1Ptr(sup);
+        m1 = IADLXGPUMetrics1Ptr(m);
+    }
     if (sup1 && m1) {
         if (ADLX_SUCCEEDED(sup1->IsSupportedGPUMemoryTemperature(&ok)) && ok && ADLX_SUCCEEDED(m1->GPUMemoryTemperature(&d)))
             out->mem_temp_c = d;
     }
-    IADLXGPUMetricsSupport2Ptr sup2(sup);
-    IADLXGPUMetrics2Ptr m2(m);
+    IADLXGPUMetricsSupport2Ptr sup2;
+    IADLXGPUMetrics2Ptr m2;
+    if (adlx_at_least(1, 4)) {
+        sup2 = IADLXGPUMetricsSupport2Ptr(sup);
+        m2 = IADLXGPUMetrics2Ptr(m);
+    }
     if (sup2 && m2) {
         if (ADLX_SUCCEEDED(sup2->IsSupportedGPUSharedMemory(&ok)) && ok && ADLX_SUCCEEDED(m2->GPUSharedMemory(&i)))
             out->shared_mb = i;
     }
-    IADLXGPUMetricsSupport3Ptr sup3(sup);
-    IADLXGPUMetrics3Ptr m3(m);
+    IADLXGPUMetricsSupport3Ptr sup3;
+    IADLXGPUMetrics3Ptr m3;
+    if (adlx_at_least(1, 5)) {
+        sup3 = IADLXGPUMetricsSupport3Ptr(sup);
+        m3 = IADLXGPUMetrics3Ptr(m);
+    }
     if (sup3 && m3) {
         if (ADLX_SUCCEEDED(sup3->IsSupportedGPUFanDuty(&ok)) && ok && ADLX_SUCCEEDED(m3->GPUFanDuty(&i)))
             out->fan_duty = i;
@@ -290,7 +342,8 @@ void pc_adlx_tuning_caps(int idx, pc_kv_cb cb, void* ctx) {
                     if (ADLX_SUCCEEDED(p->GetTDCLimitRange(&r))) kv(cb, ctx, "power", "tdc_limit_range", range(r));
                     if (ADLX_SUCCEEDED(p->GetTDCLimit(&v))) kv(cb, ctx, "power", "tdc_limit", num(v));
                 }
-                IADLXManualPowerTuning1Ptr p1(ifc);
+                IADLXManualPowerTuning1Ptr p1;
+                if (adlx_at_least(1, 4)) p1 = IADLXManualPowerTuning1Ptr(ifc);
                 if (p1 && ADLX_SUCCEEDED(p1->GetPowerLimitDefault(&v))) kv(cb, ctx, "power", "power_limit_default", num(v));
                 if (p1 && tdc && ADLX_SUCCEEDED(p1->GetTDCLimitDefault(&v))) kv(cb, ctx, "power", "tdc_limit_default", num(v));
             }
@@ -384,7 +437,8 @@ void pc_adlx_tuning_caps(int idx, pc_kv_cb cb, void* ctx) {
     }
 
     // Smart Access Memory (AMD's name for Resizable BAR)
-    IADLXGPUTuningServices1Ptr ts1(ts);
+    IADLXGPUTuningServices1Ptr ts1;
+    if (adlx_at_least(1, 2)) ts1 = IADLXGPUTuningServices1Ptr(ts);
     if (ts1) {
         IADLXSmartAccessMemoryPtr sam;
         if (ADLX_SUCCEEDED(ts1->GetSmartAccessMemory(g, &sam)) && sam) {
@@ -472,7 +526,8 @@ void pc_adlx_displays(pc_kv_cb cb, void* ctx) {
                 kv(cb, ctx, sec.c_str(), "vsr", en ? "1" : "0");
         }
         // The real DisplayPort link (rate per lane and lane count): Windows does not report it.
-        IADLXDisplayServices2Ptr ds2(ds);
+        IADLXDisplayServices2Ptr ds2;
+        if (adlx_at_least(1, 2)) ds2 = IADLXDisplayServices2Ptr(ds);
         IADLXDisplayConnectivityExperiencePtr ce;
         if (ds2 && ADLX_SUCCEEDED(ds2->GetDisplayConnectivityExperience(d, &ce)) && ce) {
             adlx_bool sup = false;
