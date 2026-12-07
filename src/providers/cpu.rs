@@ -226,8 +226,9 @@ impl CpuProvider for IntelCpu {
             for m in INTEL_DUMP {
                 o += &format!("msr {m:#05x} = {:?}\n", read(m).map(|v| format!("{v:#018x}")));
             }
-            let tj = read(i::MSR_TEMPERATURE_TARGET).ok().and_then(i::tj_max);
-            o += &format!("TjMax: {tj:?}\n");
+            let target = read(i::MSR_TEMPERATURE_TARGET).ok();
+            let tj = target.and_then(i::tj_max);
+            o += &format!("TjMax: {tj:?}, TCC offset: {:?}\n", target.map(i::tcc_offset));
             let tj = tj.unwrap_or(100.0);
             o += &format!("package temperature: {:?}\n", read(i::IA32_PACKAGE_THERM_STATUS).map(|v| i::package_temp(v, tj)));
             o += &format!("VID: {:?}\n", read(i::IA32_PERF_STATUS).ok().and_then(i::vid));

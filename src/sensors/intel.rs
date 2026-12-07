@@ -5,8 +5,10 @@
 //!   read on that core (the thread moves there for the read);
 //! - the package temperature: IA32_PACKAGE_THERM_STATUS (0x1B1);
 //! - TjMax: MSR_TEMPERATURE_TARGET (0x1A2);
-//! - power: the RAPL energy counters (package 0x611, cores 0x639, graphics 0x641, DRAM 0x619,
-//!   platform 0x64D) in the units of MSR_RAPL_POWER_UNIT (0x606);
+//! - power: the RAPL energy counters (package 0x611, cores 0x639, graphics 0x641, DRAM 0x619)
+//!   in the units of MSR_RAPL_POWER_UNIT (0x606). The platform counter (PSys, 0x64D) is left
+//!   out: on an i5-12450H laptop it read 2.8 W while the CPU package alone drew 4.1 W, so it
+//!   is not the whole platform there (laptop makers calibrate it, or not);
 //! - the core voltage the CPU asks its regulator for (VID): IA32_PERF_STATUS (0x198). It is
 //!   a request, not a measurement (AMD's SVI3 telemetry is measured).
 
@@ -24,13 +26,19 @@ pub const MSR_PKG_ENERGY_STATUS: u32 = 0x611;
 pub const MSR_DRAM_ENERGY_STATUS: u32 = 0x619;
 pub const MSR_PP0_ENERGY_STATUS: u32 = 0x639;
 pub const MSR_PP1_ENERGY_STATUS: u32 = 0x641;
-pub const MSR_PLATFORM_ENERGY_STATUS: u32 = 0x64D;
 
 /// TjMax (°C) from MSR_TEMPERATURE_TARGET bits 23:16; None if it reads as nonsense (then
 /// 100 °C, the usual value, is assumed by the caller).
 pub fn tj_max(v: u64) -> Option<f64> {
     let t = (v >> 16) & 0xFF;
     (60..=130).contains(&t).then_some(t as f64)
+}
+
+/// The TCC activation offset (°C) from MSR_TEMPERATURE_TARGET bits 29:24: the CPU starts
+/// slowing down this far below TjMax (an i5-12450H laptop: 5, so at 95 °C). 0 where the
+/// CPU has no such field.
+pub fn tcc_offset(v: u64) -> f64 {
+    ((v >> 24) & 0x3F) as f64
 }
 
 /// A core's temperature from IA32_THERM_STATUS: TjMax minus the digital readout (bits
@@ -80,17 +88,18 @@ struct Energy {
     moved: bool,
 }
 
-const DOMAINS: [(u32, &str, &str); 5] = [
+const DOMAINS: [(u32, &str, &str); 4] = [
     (MSR_PKG_ENERGY_STATUS, "cpu.power", "CPU package power"),
     (MSR_PP0_ENERGY_STATUS, "cpu.power.cores", "Cores power (IA)"),
     (MSR_PP1_ENERGY_STATUS, "cpu.power.gt", "Integrated graphics power (GT)"),
     (MSR_DRAM_ENERGY_STATUS, "cpu.power.dram", "Memory power (DRAM)"),
-    (MSR_PLATFORM_ENERGY_STATUS, "cpu.power.psys", "Platform power (PSys)"),
 ];
 
 pub struct IntelCpuSource {
     topo: Topology,
     tj_max: f64,
+    /// TCC activation offset: the CPU throttles at `tj_max - offset`.
+    offset: f64,
     unit: f64,
     energy: Vec<Energy>,
 }
@@ -104,7 +113,9 @@ impl IntelCpuSource {
     pub fn new() -> Result<Self, String> {
         let topo = crate::collect::cpu::topology();
         crate::pawnio::with_intel(|a| {
-            let tj_max = a.msr(MSR_TEMPERATURE_TARGET).ok().and_then(tj_max).unwrap_or(100.0);
+            let target = a.msr(MSR_TEMPERATURE_TARGET).ok();
+            let tj_max = target.and_then(tj_max).unwrap_or(100.0);
+            let offset = target.map_or(0.0, tcc_offset);
             let unit = a.msr(MSR_RAPL_POWER_UNIT).map(energy_unit).unwrap_or(1.0 / 16384.0);
             // Domains the CPU does not have fail to read; leave them out.
             let energy = DOMAINS
@@ -112,7 +123,7 @@ impl IntelCpuSource {
                 .filter(|(msr, _, _)| a.msr(*msr).is_ok())
                 .map(|&(msr, id, label)| Energy { msr, id, label, last: None, moved: msr == MSR_PKG_ENERGY_STATUS })
                 .collect();
-            IntelCpuSource { topo, tj_max, unit, energy }
+            IntelCpuSource { topo, tj_max, offset, unit, energy }
         })
     }
 }
@@ -142,7 +153,9 @@ impl Source for IntelCpuSource {
             if let Some(h) = hottest {
                 out.push(r("cpu.temp.cores", "Hottest core", Unit::Celsius, h));
             }
-            out.push(r("cpu.temp.limit", "Temperature limit (TjMax)", Unit::Celsius, self.tj_max));
+            // Where the CPU starts slowing down: TjMax less the offset the maker set.
+            let label = if self.offset > 0.0 { format!("Throttle temperature (TjMax {:.0} − {:.0})", self.tj_max, self.offset) } else { "Throttle temperature (TjMax)".to_string() };
+            out.push(r("cpu.temp.limit", label, Unit::Celsius, self.tj_max - self.offset));
             // The voltage of the first performance core (core 0 on Intel).
             let p0 = self.topo.performance_threads().first().copied().unwrap_or(0);
             if let Some(v) = a.msr_on(p0, IA32_PERF_STATUS).ok().and_then(vid) {
@@ -175,6 +188,12 @@ mod tests {
         // TjMax 100 °C in bits 23:16.
         assert_eq!(tj_max(0x0064_0000), Some(100.0));
         assert_eq!(tj_max(0), None);
+        // The i5-12450H laptop: locked, offset 5, TjMax 100.
+        assert_eq!(tj_max(0x8564_0000), Some(100.0));
+        assert_eq!(tcc_offset(0x8564_0000), 5.0);
+        // Its readings: core 0 0x88350a82 → 47 °C, package 0x88340a82 → 48 °C.
+        assert_eq!(core_temp(0x8835_0a82, 100.0), Some(47.0));
+        assert_eq!(package_temp(0x8834_0a82, 100.0), 48.0);
         // Valid, 38 °C below TjMax.
         assert_eq!(core_temp(0x8826_0000, 100.0), Some(62.0));
         assert_eq!(core_temp(0x0826_0000, 100.0), None);
