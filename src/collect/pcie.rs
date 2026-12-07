@@ -71,12 +71,20 @@ fn device_section(devs: &[PciDevice], i: usize, collapsed: bool) -> Section {
                 ),
             );
         } else {
-            let level = if d.cur_width > 0 && d.cur_width < d.max_width { Level::Warn } else { Level::Normal };
+            let narrow = d.cur_width > 0 && d.cur_width < d.max_width;
+            // In a laptop every device is soldered on: fewer lanes is the board's design.
+            let level = if narrow && !super::is_laptop() { Level::Warn } else { Level::Normal };
             s.kv_level(
                 "Link now",
                 link_text(d.cur_speed, d.cur_width),
                 level,
-                (level == Level::Warn).then(|| format!("Uses x{} of the x{} it supports.", d.cur_width, d.max_width)),
+                narrow.then(|| {
+                    if level == Level::Warn {
+                        format!("Uses x{} of the x{} it supports.", d.cur_width, d.max_width)
+                    } else {
+                        format!("Uses x{} of the x{} it supports, as the laptop's board wires it.", d.cur_width, d.max_width)
+                    }
+                }),
             );
             s.kv("Link max", link_text(d.max_speed, d.max_width));
         }
@@ -126,10 +134,13 @@ pub fn gpu_bus_section(devs: &[PciDevice], g: usize, vendor_link: Option<(u32, u
     };
     let width_short = max.is_some_and(|(_, w)| width < w);
     let speed_short = max.is_some_and(|(sp, _)| speed < sp);
+    // A laptop GPU sits on the main board: its lane count is the maker's design, not a
+    // seating problem (an RTX 3050 Laptop GPU on 8 of its 16 lanes is common).
+    let laptop_wiring = width_short && super::is_laptop();
     s.kv_level(
         "Link now",
         link_text(speed, width),
-        if width_short { Level::Warn } else { Level::Normal },
+        if width_short && !laptop_wiring { Level::Warn } else { Level::Normal },
         from_driver.then(|| "Reported by the AMD driver. The card's own PCIe switch hides this link from Windows.".to_string()),
     );
     if let Some((sp, w)) = max {
@@ -167,7 +178,20 @@ pub fn gpu_bus_section(devs: &[PciDevice], g: usize, vendor_link: Option<(u32, u
         );
     }
 
-    if width_short {
+    if laptop_wiring {
+        s.kv_level(
+            format!("Why x{width}"),
+            "The laptop wires the GPU this way",
+            Level::Normal,
+            Some(format!(
+                "In a laptop the GPU is soldered to the main board, which connects only {width} of its lanes. This is the \
+                 maker's design and not a fault; nothing can change it. The cost in games is small: PCIe {speed}.0 x{width} \
+                 moves as much data as PCIe {}.0 x{}.",
+                speed.saturating_sub(1).max(1),
+                width * 2
+            )),
+        );
+    } else if width_short {
         let full = max.map_or(16, |(_, w)| w);
         let ports: Vec<String> = root.into_iter().chain(neighbours.iter().filter_map(|&n| pci::root_port(devs, n))).map(|r| devs[r].bdf()).collect::<std::collections::BTreeSet<_>>().into_iter().collect();
         let why = if !neighbours.is_empty() {

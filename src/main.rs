@@ -3,6 +3,7 @@
 mod adlx;
 mod bench;
 mod collect;
+mod crash;
 mod ddc;
 mod export;
 mod model;
@@ -18,6 +19,9 @@ mod ui;
 mod win;
 
 fn main() -> eframe::Result {
+    const CLI: [&str; 6] = ["--dump", "--hwtest", "--stress", "--bench", "--export", "--startup"];
+    let gui = !std::env::args().any(|a| CLI.contains(&a.as_str()));
+    crash::install(gui);
     // `pcinfo --dump`: print every tab as JSON and a few sensor samples, no window.
     if std::env::args().any(|a| a == "--dump") {
         dump();
@@ -86,7 +90,9 @@ fn main() -> eframe::Result {
         return Ok(());
     }
     // Started again while a copy waits hidden in the tray: bring that one back instead.
-    if tray::show_other_instance() {
+    // (Not when this process is the OpenGL restart below: the window of the copy that
+    // started it may still exist, hidden, for a moment.)
+    if std::env::var_os("PCINFO_RELAUNCHED").is_none() && tray::show_other_instance() {
         return Ok(());
     }
     let mut options = eframe::NativeOptions {
@@ -100,8 +106,52 @@ fn main() -> eframe::Result {
             }),
         ..Default::default()
     };
-    graphics(&mut options);
-    eframe::run_native("PC Info", options, Box::new(|cc| Ok(Box::new(ui::App::new(cc)))))
+    crash::step("start");
+    let renderer = graphics(&mut options);
+    crash::step(&format!("renderer: {renderer}"));
+    let r = eframe::run_native("PC Info", options, Box::new(|cc| {
+        crash::step("window created");
+        Ok(Box::new(ui::App::new(cc)))
+    }));
+    if let Err(e) = &r {
+        let log = crash::write("renderer failed", &format!("{renderer}: {e}"));
+        // The GPU renderer (Direct3D 12 / Vulkan through wgpu) did not start: old graphics
+        // driver, a GPU without the features wgpu needs, or a remote session. OpenGL works
+        // almost everywhere; start again with it and remember the choice. A window cannot
+        // be opened twice in one process, so this takes a new process.
+        if renderer != "OpenGL" && std::env::var_os("PCINFO_GFX").is_none() {
+            if let Some(m) = gl_marker() {
+                let _ = std::fs::write(&m, format!("{e}"));
+            }
+            if let Ok(exe) = std::env::current_exe()
+                && std::process::Command::new(exe).args(std::env::args().skip(1)).env("PCINFO_GFX", "gl").env("PCINFO_RELAUNCHED", "1").spawn().is_ok()
+            {
+                return Ok(());
+            }
+        }
+        let where_ = log.map(|p| format!("\n\nDetails: {}", p.display())).unwrap_or_default();
+        crash::message_box("PC Info could not open its window", &format!("{e}{where_}\n\nUpdating the graphics driver usually helps."));
+    }
+    r
+}
+
+/// (vendor id, device id, name) of the GPU that drives the main screen, when the PC has more
+/// than one GPU; None with one GPU (nothing to choose) or if it cannot be told.
+fn screen_gpu() -> Option<(u32, u32, String)> {
+    let adapters: Vec<win::Adapter> = win::adapters().into_iter().filter(|a| !a.software).collect();
+    if adapters.len() < 2 {
+        return None;
+    }
+    // The main screen is the one at the desktop's origin.
+    let main = collect::displays_win::displays().into_iter().find(|d| d.position == (0, 0))?;
+    let a = adapters.into_iter().find(|a| a.luid.LowPart == main.adapter.LowPart && a.luid.HighPart == main.adapter.HighPart)?;
+    Some((a.vendor_id, a.device_id, a.name))
+}
+
+/// `%LOCALAPPDATA%\pcinfo\renderer-gl.txt`: present after the GPU renderer failed once, so
+/// later starts go straight to OpenGL. Delete it to try the GPU renderer again.
+fn gl_marker() -> Option<std::path::PathBuf> {
+    crash::dir().map(|d| d.join("renderer-gl.txt"))
 }
 
 fn hwtest() -> String {
@@ -236,11 +286,13 @@ fn dump() {
 
 /// Renderer choice. `PCINFO_GFX` = dx12 | vulkan | gl, `PCINFO_PRESENT` = fifo | mailbox |
 /// immediate, `PCINFO_LATENCY` = 1 | 2: for comparing frame pacing.
-fn graphics(o: &mut eframe::NativeOptions) {
+/// Returns the renderer's name for the startup log.
+fn graphics(o: &mut eframe::NativeOptions) -> &'static str {
     use eframe::egui_wgpu::{WgpuSetup, WgpuSetupCreateNew};
     use eframe::wgpu;
     let var = |k: &str| std::env::var(k).ok();
-    match var("PCINFO_GFX").as_deref() {
+    let gfx = var("PCINFO_GFX").or_else(|| gl_marker().filter(|m| m.exists()).map(|_| "gl".into()));
+    match gfx.as_deref() {
         Some("gl") => o.renderer = eframe::Renderer::Glow,
         Some(b @ ("dx12" | "vulkan")) => {
             let backends = if b == "dx12" { wgpu::Backends::DX12 } else { wgpu::Backends::VULKAN };
@@ -248,7 +300,39 @@ fn graphics(o: &mut eframe::NativeOptions) {
             setup.instance_descriptor.backends = backends;
             o.wgpu_options.wgpu_setup = WgpuSetup::CreateNew(setup);
         }
-        _ => {}
+        // `PCINFO_CRASH_TEST=renderer`: no GPU API for wgpu, to check the OpenGL fallback.
+        _ if var("PCINFO_CRASH_TEST").as_deref() == Some("renderer") => {
+            let mut setup = WgpuSetupCreateNew::without_display_handle();
+            setup.instance_descriptor.backends = wgpu::Backends::empty();
+            o.wgpu_options.wgpu_setup = WgpuSetup::CreateNew(setup);
+        }
+        _ => {
+            // With two or more GPUs, draw on the one the main screen is connected to. egui's
+            // default is the most powerful GPU: on a laptop with switchable graphics that
+            // keeps the NVIDIA (or AMD) GPU awake all the time PC Info is open, and every
+            // frame is copied over to the integrated GPU that drives the screen anyway.
+            if let Some((vendor, device, name)) = screen_gpu() {
+                crash::step(&format!("window GPU: {name} (drives the main screen)"));
+                let mut setup = WgpuSetupCreateNew::without_display_handle();
+                setup.native_adapter_selector = Some(std::sync::Arc::new(move |adapters: &[wgpu::Adapter], surface: Option<&wgpu::Surface<'_>>| {
+                    let usable = |a: &&wgpu::Adapter| surface.is_none_or(|s| a.is_surface_supported(s));
+                    let same = |a: &&wgpu::Adapter| {
+                        let i = a.get_info();
+                        i.vendor == vendor && i.device == device
+                    };
+                    let dx12 = |a: &&wgpu::Adapter| a.get_info().backend == wgpu::Backend::Dx12;
+                    adapters
+                        .iter()
+                        .filter(usable)
+                        .filter(same)
+                        .max_by_key(dx12)
+                        .or_else(|| adapters.iter().filter(usable).max_by_key(|a| (a.get_info().device_type == wgpu::DeviceType::DiscreteGpu, dx12(a))))
+                        .cloned()
+                        .ok_or_else(|| "no GPU can draw to this window".to_string())
+                }));
+                o.wgpu_options.wgpu_setup = WgpuSetup::CreateNew(setup);
+            }
+        }
     }
     match var("PCINFO_PRESENT").as_deref() {
         Some("fifo") => o.wgpu_options.surface.present_mode = wgpu::PresentMode::Fifo,
@@ -259,4 +343,5 @@ fn graphics(o: &mut eframe::NativeOptions) {
     if let Some(n) = var("PCINFO_LATENCY").and_then(|v| v.parse().ok()) {
         o.wgpu_options.surface.desired_maximum_frame_latency = Some(n);
     }
+    if o.renderer == eframe::Renderer::Glow { "OpenGL" } else { "wgpu (Direct3D 12 / Vulkan)" }
 }

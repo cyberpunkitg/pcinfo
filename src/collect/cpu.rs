@@ -100,6 +100,15 @@ struct CpuId {
     stepping: u32,
 }
 
+/// "AuthenticAMD", "GenuineIntel"...
+pub fn vendor() -> String {
+    cpuid().vendor
+}
+
+pub fn is_amd() -> bool {
+    vendor() == "AuthenticAMD"
+}
+
 fn cpuid() -> CpuId {
     let r0 = __cpuid(0);
     let mut v = Vec::new();
@@ -257,11 +266,18 @@ pub fn collect() -> Vec<Section> {
     }
 
     let mut sensors = Section::new("Temperatures, voltages, power limits");
-    sensors.note(
-        "CPU temperature (Tctl and per CCD) and package power are read through the free PawnIO driver (pawnio.eu) when \
-         PC Info runs as administrator; they are shown live on the Sensors tab. Core voltages and the PPT / TDC / EDC \
-         limits are not read yet.",
-    );
+    if id.vendor == "AuthenticAMD" {
+        sensors.note(
+            "Through the free PawnIO driver (pawnio.eu), when PC Info runs as administrator: CPU temperature (Tctl and per \
+             CCD), package power, and from the SMU (Ryzen 7000 / 9000) the core, SoC and other voltages, per-core clocks \
+             and PPT / TDC / EDC against their limits. They are shown live on the Sensors tab.",
+        );
+    } else {
+        sensors.note(
+            "Not read on this CPU yet: PC Info reads CPU temperature and power on AMD Ryzen so far; Intel support is \
+             planned. The Sensors tab shows the ACPI thermal zone, a rough temperature from the firmware.",
+        );
+    }
 
     vec![ident, layout, cache, isa, sensors]
 }

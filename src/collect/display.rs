@@ -599,6 +599,9 @@ fn vrr_section(edid: Option<&Edid>, a: &Drv, range: Option<(u32, u32)>, src: &st
             Some("Settings → Display → Graphics → Variable refresh rate: lets VRR work in DirectX 11 games that do not support it themselves.".into()),
         );
     }
+    if s.rows.is_empty() {
+        s.note("Not known for this display: PC Info reads FreeSync through the AMD driver; G-Sync (NVIDIA) and Adaptive Sync (Intel) are not read yet.");
+    }
     s
 }
 

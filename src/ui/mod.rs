@@ -101,6 +101,7 @@ impl App {
         ctx.all_styles_mut(|s| s.scroll_animation = egui::style::ScrollAnimation { points_per_second: 3000.0, duration: egui::Rangef::new(0.05, 0.12) });
         // Remember the GPU tuning state for crash history (reads the driver, writes only the log).
         std::thread::spawn(crate::tuning_log::record_observed);
+        crate::crash::step("app: starting tab loaders and sensors");
         let app = App {
             tab: start_tab(),
             loaders: vec![
@@ -353,7 +354,19 @@ impl App {
 impl eframe::App for App {
     fn ui(&mut self, ui: &mut Ui, frame: &mut eframe::Frame) {
         let started = std::time::Instant::now();
+        static FIRST: std::sync::Once = std::sync::Once::new();
+        FIRST.call_once(|| {
+            crate::crash::step("first frame");
+            // `PCINFO_CRASH_TEST=panic|native`: check that a crash is logged and reported.
+            match std::env::var("PCINFO_CRASH_TEST").as_deref() {
+                Ok("panic") => panic!("crash test requested with PCINFO_CRASH_TEST=panic"),
+                Ok("native") => unsafe { std::ptr::null_mut::<u32>().write_volatile(1) },
+                _ => {}
+            }
+        });
         self.draw(ui);
+        static DRAWN: std::sync::Once = std::sync::Once::new();
+        DRAWN.call_once(|| crate::crash::step("first frame drawn"));
         if let Some(p) = &mut self.profile {
             let label = format!("{:?}", self.tab);
             let gap = {

@@ -21,10 +21,12 @@ pub fn create() -> (Vec<Box<dyn Source>>, Vec<String>) {
     // set up), and a disk can be slow to answer while it wakes up.
     sources.push(Box::new(Background::spawn("sensors-net", || CountersSource::new(true).map(|c| Box::new(c) as Box<dyn Source>))));
     sources.push(Box::new(Background::spawn("sensors-disk", || Some(Box::new(DriveTempSource::new()) as Box<dyn Source>))));
+    crate::crash::step("sensors: AMD GPU telemetry (ADLX)");
     match AdlxSource::new() {
         Ok(a) => sources.push(Box::new(a)),
         Err(e) => notes.push(format!("AMD GPU telemetry (ADLX) is not available: {e}")),
     }
+    crate::crash::step("sensors: CPU sensors (PawnIO)");
     match AmdCpuSource::new() {
         Ok(c) => {
             sources.push(Box::new(c));
@@ -35,9 +37,13 @@ pub fn create() -> (Vec<Box<dyn Source>>, Vec<String>) {
                 Err(e) => notes.push(format!("CPU voltages and clocks from the SMU are not shown: {e}.")),
             }
         }
+        Err(_) if !crate::collect::cpu::is_amd() => {
+            notes.push("CPU temperature and power are read on AMD Ryzen so far; Intel support is planned.".into())
+        }
         Err(e) if crate::pawnio::installed() => notes.push(format!("CPU temperature and power: {e}. Restart PC Info as administrator to see them.")),
         Err(_) => notes.push("CPU temperature and power need the free PawnIO driver (pawnio.eu) and PC Info running as administrator.".into()),
     }
+    crate::crash::step("sensors: ready");
     (sources, notes)
 }
 

@@ -110,21 +110,25 @@ pub fn decode_part(part: &str) -> Option<Rated> {
 }
 
 /// The channel a module sits on, from labels like "P0 CHANNEL A" / "DIMM_A2" / "ChannelB-DIMM1".
-fn channel(m: &Obj) -> Option<char> {
-    for label in [w::s(m, "BankLabel"), w::s(m, "DeviceLocator")].into_iter().flatten() {
-        let u = label.to_uppercase();
-        if let Some(i) = u.find("CHANNEL") {
-            if let Some(c) = u[i + 7..].trim_start_matches([' ', '_', '-']).chars().next().filter(|c| c.is_ascii_alphabetic()) {
-                return Some(c);
-            }
-        }
-        if let Some(i) = u.find("DIMM") {
-            if let Some(c) = u[i + 4..].trim_start_matches([' ', '_', '-']).chars().next().filter(|c| c.is_ascii_alphabetic()) {
-                return Some(c);
-            }
-        }
-    }
-    None
+fn channel(m: &Obj) -> Option<String> {
+    [w::s(m, "BankLabel"), w::s(m, "DeviceLocator")].into_iter().flatten().find_map(|l| channel_of(&l))
+}
+
+/// Intel laptops (and some desktops) name each memory controller: "Controller0-ChannelA-DIMM0" and
+/// "Controller1-ChannelA-DIMM0" are two channels, both called A inside their controller. The
+/// result is then "0A", "1A".
+fn channel_of(label: &str) -> Option<String> {
+    let u = label.to_uppercase();
+    let letter_after = |key: &str| {
+        let i = u.find(key)?;
+        u[i + key.len()..].trim_start_matches([' ', '_', '-']).chars().next().filter(|c| c.is_ascii_alphabetic())
+    };
+    let ch = letter_after("CHANNEL").or_else(|| letter_after("DIMM"))?;
+    let controller = u.find("CONTROLLER").and_then(|i| u[i + 10..].chars().next()).filter(|c| c.is_ascii_digit());
+    Some(match controller {
+        Some(c) => format!("{c}{ch}"),
+        None => ch.to_string(),
+    })
 }
 
 fn volts(mv: Option<u64>) -> Option<String> {
@@ -148,7 +152,7 @@ fn summary(mods: &[Obj], arrays: &[Obj]) -> Section {
     s.kv("Installed", format!("{} {kind} ({layout})", fmt_bytes(total)));
 
     // Channels.
-    let mut chans: Vec<char> = mods.iter().filter_map(channel).collect();
+    let mut chans: Vec<String> = mods.iter().filter_map(channel).collect();
     chans.sort();
     chans.dedup();
     if !chans.is_empty() {
@@ -159,7 +163,14 @@ fn summary(mods: &[Obj], arrays: &[Obj]) -> Section {
             4 => "Quad channel",
             _ => "Multi-channel",
         };
-        let list = chans.iter().map(|c| c.to_string()).collect::<Vec<_>>().join(" + ");
+        let list = chans
+            .iter()
+            .map(|c| match c.as_bytes() {
+                [ctl, ch] => format!("{} (controller {})", *ch as char, *ctl as char),
+                _ => c.clone(),
+            })
+            .collect::<Vec<_>>()
+            .join(" + ");
         let (level, hint) = if chans.len() == 1 && mods.len() >= 1 {
             (
                 Level::Warn,
@@ -408,6 +419,10 @@ fn smu_clocks() -> Option<(f64, f64, f64)> {
 
 fn timings() -> Section {
     let mut s = Section::new("Timings");
+    if !crate::collect::cpu::is_amd() {
+        s.note("Reading the timings from the memory controller works on AMD Ryzen 7000 / 9000 so far; Intel support is planned.");
+        return s;
+    }
     let ddr5 = crate::pawnio::with_amd(|a| read_ddr5(&|addr| a.smn(addr).ok()));
     match ddr5 {
         Ok(Some(t)) if t.values.first().is_some_and(|v| v.2 > 0) => {
@@ -448,6 +463,17 @@ fn timings() -> Section {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn channel_labels() {
+        assert_eq!(channel_of("P0 CHANNEL A").as_deref(), Some("A"));
+        assert_eq!(channel_of("DIMM_B2").as_deref(), Some("B"));
+        assert_eq!(channel_of("ChannelB-DIMM1").as_deref(), Some("B"));
+        // MSI GF63 12UC (Intel 12th gen laptop): one channel on each of two controllers.
+        assert_eq!(channel_of("Controller0-ChannelA-DIMM0").as_deref(), Some("0A"));
+        assert_eq!(channel_of("Controller1-ChannelA-DIMM0").as_deref(), Some("1A"));
+        assert_eq!(channel_of("BANK 0"), None);
+    }
 
     #[test]
     fn part_numbers() {

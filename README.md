@@ -45,6 +45,14 @@ delay of each cache level and the RAM), GPU (FP32 TFLOPS, video memory speed), a
 reads and writes, 1 and 32 at once). Results are kept with the GPU preset applied at the time and can be compared
 with any earlier result.
 
+**If PC Info closes by itself**: it writes `%LOCALAPPDATA%\pcinfo\crash.log` (Rust panics with the place in the
+code; native crashes with the exception code and the DLL, e.g. a graphics driver) and shows where the file is;
+`%LOCALAPPDATA%\pcinfo\startup.log` lists the steps of the last start. If the GPU renderer (wgpu: Direct3D 12 /
+Vulkan) cannot open the window, PC Info starts again with OpenGL and keeps using it
+(`%LOCALAPPDATA%\pcinfo\renderer-gl.txt`; delete it to try the GPU renderer again). With two or more GPUs the
+window is drawn on the GPU of the main screen, so a laptop's NVIDIA/AMD GPU can sleep while PC Info is open.
+`PCINFO_CRASH_TEST=panic|native|renderer` checks this handling, `PCINFO_NO_DIALOGS=1` hides the message box.
+
 Diagnostics: `PCINFO_GPU_BACKEND=dx12|vulkan` picks the API of the GPU tests, `PCINFO_GPU_TRACE=<file>` logs the
 steps of opening the GPU, `PCINFO_STRESS_FAULT=<logical processor>|vram|3d` injects an error to check that a test catches it.
 

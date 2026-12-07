@@ -21,8 +21,24 @@ pub mod usb;
 pub mod wmi_util;
 
 use crate::model::Section;
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, Mutex, OnceLock};
 use std::time::Instant;
+
+/// Whether this PC is a laptop (or tablet / convertible), from the SMBIOS chassis type.
+/// Some advice differs: a laptop's GPU lanes or memory slots are fixed by its board.
+pub fn is_laptop() -> bool {
+    static LAPTOP: OnceLock<bool> = OnceLock::new();
+    *LAPTOP.get_or_init(|| {
+        // 8 Portable, 9 Laptop, 10 Notebook, 11 Hand Held, 14 Sub Notebook, 30 Tablet,
+        // 31 Convertible, 32 Detachable.
+        const PORTABLE: [u64; 8] = [8, 9, 10, 11, 14, 30, 31, 32];
+        let Some(con) = wmi_util::connect("ROOT\\CIMV2") else { return false };
+        wmi_util::query(&con, "SELECT ChassisTypes FROM Win32_SystemEnclosure")
+            .iter()
+            .flat_map(|o| wmi_util::strings(o, "ChassisTypes"))
+            .any(|t| t.parse::<u64>().is_ok_and(|t| PORTABLE.contains(&t)))
+    })
+}
 
 /// A tab's data, loaded in the background.
 pub struct Loader {
