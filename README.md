@@ -46,13 +46,16 @@ reads and writes, 1 and 32 at once). Results are kept with the GPU preset applie
 with any earlier result.
 
 **3D score** (Benchmarks tab, or `pcinfo --bench score`): points like a game benchmark, for comparing PCs. Graphics
-test 1 draws 16 384 rocks (about 17 million triangles, twice per frame: a shadow map and the picture) with soft sun
-shadows, 48 moving lights, HDR and glow; graphics test 2 is the ray-marched tunnel of the 3D stress test. Both render
+test 1 draws 16 384 rocks (about 38 million triangles, twice per frame: a shadow map and the picture) with soft sun
+shadows, 64 moving lights, HDR and glow; graphics test 2 is the ray-marched tunnel of the 3D stress test (96 steps,
+2 noise octaves). Both render
 2560×1440 off screen (monitor and V-Sync do not matter) after a 3 s warm-up, along the same camera path each time,
 and the tab shows what they draw. The CPU test simulates a flock of 131 072 birds on every thread (neighbour search
-in a grid, like game physics) and checks that every round computes the same result. Graphics score = 50 × harmonic
-mean of the two frame rates, CPU score = 20 × steps per second, 3D score = their weighted harmonic mean (graphics
-80 %, CPU 20 %); points grow with speed. `PCINFO_BENCH_QUICK=1` runs it at 640×360 for about a second per test (for
+in a grid, like game physics) and checks that every round computes the same result; its rate is the median round's,
+so a background program waking up does not move it. Graphics score = 72 × harmonic mean of the two frame rates, CPU
+score = 59 × steps per second, 3D score = their weighted harmonic mean (graphics 80 %, CPU 20 %); points grow with
+speed. The reference PC (Ryzen 7 9850X3D, RX 9070 XT at −50 mV / +10 % power) scores about 10 000 in each, the same
+within 0.2 % from run to run. `PCINFO_BENCH_QUICK=1` runs it at 640×360 for about a second per test (for
 checking the code; not saved), `PCINFO_BENCH_SHOT=<folder>` saves the last picture of each graphics test as BMP.
 
 **If PC Info closes by itself**: it writes `%LOCALAPPDATA%\pcinfo\crash.log` (Rust panics with the place in the

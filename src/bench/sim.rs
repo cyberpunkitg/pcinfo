@@ -152,8 +152,10 @@ fn fly(sorted: &[Bird], start: &[u32], i: usize) -> Bird {
     Bird { p, v }
 }
 
-/// Runs rounds for `secs` seconds after one warm-up round; returns (steps per second,
-/// birds, threads). `span` is this test's share of the progress bar.
+/// Runs rounds for `secs` seconds after one warm-up round; returns (steps per second of
+/// the median round, birds, threads). The median, not the average: a program waking up in
+/// the background slows a few rounds, and those should not move the result.
+/// `span` is this test's share of the progress bar.
 pub fn run(p: &Progress, span: (f32, f32), secs: f64) -> Result<(f64, usize, usize), String> {
     let round = || {
         let mut w = World::new();
@@ -165,11 +167,14 @@ pub fn run(p: &Progress, span: (f32, f32), secs: f64) -> Result<(f64, usize, usi
     let expected = round();
     let t0 = Instant::now();
     let mut rounds = 0u64;
+    let mut times: Vec<f64> = Vec::new();
     while t0.elapsed().as_secs_f64() < secs || rounds == 0 {
+        let tr = Instant::now();
         if p.stopped() {
             return Err("stopped".into());
         }
         let got = round();
+        times.push(tr.elapsed().as_secs_f64());
         rounds += 1;
         if got != expected {
             return Err(format!(
@@ -179,8 +184,13 @@ pub fn run(p: &Progress, span: (f32, f32), secs: f64) -> Result<(f64, usize, usi
         let el = t0.elapsed().as_secs_f64();
         p.set(format!("CPU test (flock simulation): {:.0} steps/s", (rounds * STEPS as u64) as f64 / el), span.0 + span.1 * (el / secs).min(1.0) as f32);
     }
-    let rate = (rounds * STEPS as u64) as f64 / t0.elapsed().as_secs_f64();
-    Ok((rate, BIRDS, rayon::current_num_threads()))
+    Ok((STEPS as f64 / median(&mut times), BIRDS, rayon::current_num_threads()))
+}
+
+fn median(v: &mut [f64]) -> f64 {
+    v.sort_by(f64::total_cmp);
+    let n = v.len();
+    if n % 2 == 1 { v[n / 2] } else { (v[n / 2 - 1] + v[n / 2]) / 2.0 }
 }
 
 #[cfg(test)]

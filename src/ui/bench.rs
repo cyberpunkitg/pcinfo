@@ -330,7 +330,7 @@ fn score_head(ui: &mut Ui, r: &BenchResult, b: Option<&BenchResult>) {
              The harmonic mean is the average frame rate you would get if both tests drew the same number of frames, so the slower test counts more.\n\
              CPU score = {:.0} × the simulation steps per second of the CPU test.\n\
              3D score = the weighted harmonic mean of both, the graphics score counting {:.0} % and the CPU score {:.0} %: in games the graphics card decides most of the frame rate.\n\
-             Points grow with speed: twice the frame rate is twice the graphics score. The reference PC (Ryzen 7 9850X3D, Radeon RX 9070 XT, stock) scores about 10 000 in each. \
+             Points grow with speed: twice the frame rate is twice the graphics score. The reference PC (Ryzen 7 9850X3D, Radeon RX 9070 XT at −50 mV and +10 % power limit) scores about 10 000 in each. \
              Scores compare between PCs measured with the same PC Info version.",
             bench::score::GRAPHICS_K,
             bench::score::CPU_K,

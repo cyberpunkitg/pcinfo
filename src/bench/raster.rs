@@ -1,8 +1,8 @@
 //! Graphics test 1 of the 3D score: a classic rasterised scene. A field of 16 384 rocks
-//! (about 1 000 triangles each, built in the vertex shader from the vertex number, so no
+//! (2 304 triangles each, built in the vertex shader from the vertex number, so no
 //! mesh is uploaded) on a ground plane, drawn twice per frame: into a 2048² shadow map
 //! from the sun, then to the screen with per-pixel lighting from the sun (16-tap soft
-//! shadows) and 48 moving point lights, procedural surface noise and fog, into a 16-bit
+//! shadows) and 64 moving point lights, procedural surface noise and fog, into a 16-bit
 //! HDR target. A post-processing pass adds glow around bright parts, maps HDR to the
 //! screen range and darkens the corners.
 //!
@@ -16,9 +16,9 @@ use eframe::wgpu;
 /// Rocks per side of the field.
 const SIDE: u32 = 128;
 /// Rock mesh: segments around and rings top to bottom (2 triangles each).
-const SEG: u32 = 32;
-const RINGS: u32 = 16;
-const LIGHTS: usize = 48;
+const SEG: u32 = 48;
+const RINGS: u32 = 24;
+const LIGHTS: usize = 64;
 pub const PERIOD: f64 = 20.0;
 
 const SHADER: &str = r#"

@@ -16,9 +16,11 @@
 //! - Score = weighted harmonic mean of the two, the graphics score weighing
 //!   [`GRAPHICS_WEIGHT`]: in games the graphics card decides most of the frame rate.
 //!
-//! The constants are set so that the reference PC (Ryzen 7 9850X3D, Radeon RX 9070 XT,
-//! stock) scores about 10 000 in each. Points are proportional to speed: twice the frame
-//! rate is twice the graphics score.
+//! The constants are set so that the reference PC scores about 10 000 in each: Ryzen 7
+//! 9850X3D, Radeon RX 9070 XT with an undervolt of −50 mV and +10 % power limit
+//! (2026-12-07, PC Info 0.1.3: 177 and 115 fps, 168 steps/s, the same within 0.2 % over two
+//! runs). Points are proportional to speed: twice the frame rate is twice the graphics
+//! score.
 
 use super::{Measured, Metric, Progress};
 use crate::stress::gpu::{self as g, Bind};
@@ -29,13 +31,15 @@ use std::sync::atomic::{AtomicU8, Ordering};
 use std::time::{Duration, Instant};
 
 pub const SIZE: (u32, u32) = (2560, 1440);
-pub const GRAPHICS_K: f64 = 50.0;
-pub const CPU_K: f64 = 20.0;
+pub const GRAPHICS_K: f64 = 72.0;
+pub const CPU_K: f64 = 59.0;
 pub const GRAPHICS_WEIGHT: f64 = 0.8;
 /// Warm-up before each graphics test is measured (clocks rise, shaders are compiled).
 const WARM: f64 = 3.0;
 /// Graphics test 2: one camera pass lasts this long.
 const MARCH_SECS: f64 = 15.0;
+/// Graphics test 2: ray-marching steps, noise octaves, shadow steps.
+const MARCH_SHAPE: (u32, u32, u32) = (96, 2, 24);
 
 pub fn graphics_score(fps1: f64, fps2: f64) -> f64 {
     GRAPHICS_K * harmonic(&[(fps1, 1.0), (fps2, 1.0)])
@@ -266,8 +270,8 @@ impl<'a> Frames<'a> {
     }
 }
 
-/// Graphics test 2: the 3D stress test's ray-marched tunnel at Heavy load (160 steps, 3
-/// noise octaves, soft shadows and ambient occlusion), moving 8 views a second.
+/// Graphics test 2: the 3D stress test's ray-marched tunnel ([`MARCH_SHAPE`]: steps, noise
+/// octaves, soft-shadow steps; with ambient occlusion), moving 8 views a second.
 fn march(gpu: &g::Gpu, frames: &mut Frames, warm: f64, secs: f64) -> Result<f64, String> {
     let (width, height) = frames.size;
     let target = |format, label| {
@@ -307,7 +311,7 @@ fn march(gpu: &g::Gpu, frames: &mut Frames, warm: f64, secs: f64) -> Result<f64,
     });
     let params = gpu.buffer("march params", 32, wgpu::BufferUsages::UNIFORM | wgpu::BufferUsages::COPY_DST);
     let bind = gpu.bind(&bgl, &[params.as_entire_binding()]);
-    let (steps, octaves, shadow) = (160u32, 3u32, 40u32);
+    let (steps, octaves, shadow) = MARCH_SHAPE;
     frames.run(gpu, &color, warm, secs, |enc, t| {
         let view = (t * 8.0) as u32;
         let pr: [u32; 8] = [(width as f32).to_bits(), (height as f32).to_bits(), steps, octaves, view, 0, shadow, 0];
@@ -355,17 +359,22 @@ fn shot(p: &Progress, name: &str) {
     let _ = std::fs::write(std::path::Path::new(&dir).join(format!("{name}.bmp")), f);
 }
 
-/// `PCINFO_BENCH_QUICK=1`: 640 × 360 and about a second per test, for checking the code.
-fn quick() -> bool {
-    std::env::var_os("PCINFO_BENCH_QUICK").is_some()
+/// `PCINFO_BENCH_QUICK=1`: 640 × 360 and about a second per test, for checking the code;
+/// `PCINFO_BENCH_QUICK=full`: the real size, a few seconds per test, for tuning the loads.
+fn quick() -> Option<bool> {
+    std::env::var("PCINFO_BENCH_QUICK").ok().map(|v| v == "full")
 }
 
 pub fn run(p: &Progress) -> Measured {
     p.set("3D score: opening the GPU", 0.01);
     let gpu = g::open()?;
     let q = quick();
-    let size = if q { (640, 360) } else { SIZE };
-    let (warm, secs1, secs2) = if q { (0.5, 1.0, 1.0) } else { (WARM, super::raster::PERIOD, MARCH_SECS) };
+    let size = if q == Some(false) { (640, 360) } else { SIZE };
+    let (warm, secs1, secs2) = match q {
+        Some(false) => (0.5, 1.0, 1.0),
+        Some(true) => (2.0, 4.0, 4.0),
+        None => (WARM, super::raster::PERIOD, MARCH_SECS),
+    };
     let mut frames = Frames::new(p, size);
 
     frames.label = "Graphics test 1 (geometry and lights)".into();
@@ -382,7 +391,7 @@ pub fn run(p: &Progress) -> Measured {
     *p.preview.lock().unwrap() = None;
 
     p.set("CPU test (flock simulation)", 0.72);
-    let (steps, birds, threads) = super::sim::run(p, (0.72, 0.28), if q { 1.0 } else { super::sim::SECS })?;
+    let (steps, birds, threads) = super::sim::run(p, (0.72, 0.28), if q.is_some() { 2.0 } else { super::sim::SECS })?;
 
     let gs = graphics_score(fps1, fps2);
     let cs = cpu_score(steps);
@@ -390,7 +399,7 @@ pub fn run(p: &Progress) -> Measured {
         Metric::new("3D score", total_score(gs, cs), "points", true),
         Metric::new("Graphics score", gs, "points", true),
         Metric::new("CPU score", cs, "points", true),
-        Metric::new("Graphics test 1: geometry, shadows, 48 lights", fps1, "fps", true),
+        Metric::new("Graphics test 1: geometry, shadows, 64 lights", fps1, "fps", true),
         Metric::new("Graphics test 2: ray marching", fps2, "fps", true),
         Metric::new(format!("CPU test: {birds} birds, {threads} threads"), steps, "steps/s", true),
     ];
