@@ -9,6 +9,9 @@ mod pdh;
 pub mod smu;
 mod sources;
 
+pub(crate) use nvidia::NvidiaSource;
+pub(crate) use sources::{AdlxSource, background};
+
 use std::collections::{HashMap, VecDeque};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};

@@ -9,6 +9,7 @@ mod export;
 mod hw;
 mod model;
 mod nvml;
+mod providers;
 mod sensors;
 mod stress;
 mod pawnio;

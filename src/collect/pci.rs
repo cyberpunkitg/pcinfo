@@ -231,6 +231,56 @@ pub fn enumerate() -> Vec<PciDevice> {
     devs
 }
 
+/// A display adapter on the PCI bus, found quickly (only the Display device class is listed,
+/// not the whole bus as in [`enumerate`]).
+#[derive(Clone, Debug)]
+pub struct DisplayNode {
+    pub devinst: u32,
+    pub vendor: u16,
+    pub device: u16,
+    /// (bus, device, function)
+    pub addr: Option<(u32, u32, u32)>,
+}
+
+pub fn display_nodes() -> Vec<DisplayNode> {
+    // CM_GETIDLIST_FILTER_CLASS | _PRESENT, with the Display class GUID.
+    const FILTER_CLASS_PRESENT: u32 = 0x200 | 0x100;
+    let filter = HSTRING::from("{4d36e968-e325-11ce-bfc1-08002be10318}");
+    let mut len = 0u32;
+    let mut out = Vec::new();
+    unsafe {
+        if CM_Get_Device_ID_List_SizeW(&mut len, &filter, FILTER_CLASS_PRESENT).0 != CR_SUCCESS || len == 0 {
+            return out;
+        }
+        let mut buf = vec![0u16; len as usize];
+        if CM_Get_Device_ID_ListW(&filter, &mut buf, FILTER_CLASS_PRESENT).0 != CR_SUCCESS {
+            return out;
+        }
+        for part in buf.split(|&c| c == 0).filter(|p| !p.is_empty()) {
+            let id = String::from_utf16_lossy(part);
+            if !id.to_ascii_uppercase().starts_with("PCI\\") {
+                continue;
+            }
+            let mut inst = 0u32;
+            let hid = HSTRING::from(id.as_str());
+            if CM_Locate_DevNodeW(&mut inst, PCWSTR(hid.as_ptr()), CM_LOCATE_DEVNODE_NORMAL).0 != CR_SUCCESS {
+                continue;
+            }
+            let addr = match (prop_u32(inst, &DEVPKEY_Device_BusNumber), prop_u32(inst, &DEVPKEY_Device_Address)) {
+                (Some(bus), Some(a)) => Some((bus, a >> 16, a & 0xFFFF)),
+                _ => None,
+            };
+            out.push(DisplayNode {
+                devinst: inst,
+                vendor: hex_after(&id, "VEN_").unwrap_or(0) as u16,
+                device: hex_after(&id, "DEV_").unwrap_or(0) as u16,
+                addr,
+            });
+        }
+    }
+    out
+}
+
 /// Ancestors from the device up to the root port (nearest first).
 pub fn ancestors(devs: &[PciDevice], idx: usize) -> Vec<usize> {
     let mut out = Vec::new();

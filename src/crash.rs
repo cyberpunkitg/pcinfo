@@ -44,6 +44,11 @@ pub fn step(what: &str) {
         s.push(line.clone());
         s.len() == 1
     };
+    // Only the window writes startup.log: a command-line run (--hwtest, --bench...) would
+    // replace the log of the window's last start.
+    if !GUI.load(std::sync::atomic::Ordering::Relaxed) {
+        return;
+    }
     let Some(d) = dir() else { return };
     let _ = std::fs::create_dir_all(&d);
     let p = d.join("startup.log");
@@ -88,7 +93,11 @@ fn tell(kind: &str, summary: &str, log: Option<PathBuf>) {
 
 /// Installs the panic hook and the native crash handler. `gui`: show a message box (not in
 /// the console modes, where the error is printed).
+/// The window runs (not a command-line mode).
+static GUI: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
 pub fn install(gui: bool) {
+    GUI.store(gui, std::sync::atomic::Ordering::Relaxed);
     let default = std::panic::take_hook();
     std::panic::set_hook(Box::new(move |info| {
         let msg = info

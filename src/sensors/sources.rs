@@ -21,20 +21,15 @@ pub fn create() -> (Vec<Box<dyn Source>>, Vec<String>) {
     // set up), and a disk can be slow to answer while it wakes up.
     sources.push(Box::new(Background::spawn("sensors-net", || CountersSource::new(true).map(|c| Box::new(c) as Box<dyn Source>))));
     sources.push(Box::new(Background::spawn("sensors-disk", || Some(Box::new(DriveTempSource::new()) as Box<dyn Source>))));
-    crate::crash::step("sensors: AMD GPU telemetry (ADLX)");
-    match AdlxSource::new() {
-        Ok(a) => sources.push(Box::new(a)),
-        Err(e) => notes.push(format!("AMD GPU telemetry (ADLX) is not available: {e}")),
-    }
-    crate::crash::step("sensors: NVIDIA GPU telemetry (NVML)");
-    // NVML answers on its own thread: its first call can take a while, and a laptop GPU
-    // that is waking up answers slowly.
-    match super::nvidia::check() {
-        Ok(nodes) => sources.push(Box::new(Background::spawn("sensors-nvidia", move || {
-            Some(Box::new(super::nvidia::NvidiaSource::new(nodes)) as Box<dyn Source>)
-        }))),
-        Err(e) if e == super::nvidia::NO_GPU => {}
-        Err(e) => notes.push(format!("NVIDIA GPU telemetry is not available: {e}")),
+    // GPU temperatures, power, clocks: each GPU's provider (AMD ADLX, NVIDIA NVML, ...).
+    crate::crash::step("sensors: GPU providers");
+    for p in crate::providers::gpu::all() {
+        let name = p.gpu().name.trim().to_string();
+        crate::crash::step(&format!("sensors: {name} ({})", p.library()));
+        match p.telemetry() {
+            Ok(s) => sources.push(s),
+            Err(e) => notes.push(format!("{name}: {e}.")),
+        }
     }
     crate::crash::step("sensors: CPU sensors (PawnIO)");
     match AmdCpuSource::new() {
@@ -307,6 +302,11 @@ struct Background {
     latest: Arc<Mutex<(Instant, Vec<Reading>)>>,
 }
 
+/// A source that samples on a thread of its own (see [`Background`]).
+pub fn background(name: &str, make: impl FnOnce() -> Option<Box<dyn Source>> + Send + 'static) -> Box<dyn Source> {
+    Box::new(Background::spawn(name, make))
+}
+
 impl Background {
     fn spawn(name: &str, make: impl FnOnce() -> Option<Box<dyn Source>> + Send + 'static) -> Background {
         let latest = Arc::new(Mutex::new((Instant::now(), Vec::new())));
@@ -376,31 +376,24 @@ impl Source for DriveTempSource {
 // ---------------------------------------------------------------------------
 
 /// AMD GPU telemetry through ADLX: temperatures, power, clocks, fan, voltage.
-struct AdlxSource {
-    gpus: Vec<(usize, String)>,
+/// One AMD GPU's telemetry through ADLX (made by the AMD provider).
+pub struct AdlxSource {
+    idx: usize,
+    /// Sensor group: the Windows adapter name, as the other GPU sensors use.
+    name: String,
 }
 
 impl AdlxSource {
-    fn new() -> Result<Self, String> {
-        crate::adlx::init()?;
-        let gpus: Vec<(usize, String)> = (0..crate::adlx::gpu_count())
-            .map(|i| {
-                let info = crate::adlx::gpu_info(i);
-                (i, crate::adlx::get(&info, "", "name").unwrap_or("AMD GPU").to_string())
-            })
-            .collect();
-        if gpus.is_empty() {
-            return Err("no AMD GPU found".into());
-        }
-        Ok(AdlxSource { gpus })
+    pub fn new(idx: usize, name: String) -> Self {
+        AdlxSource { idx, name }
     }
 }
 
 impl Source for AdlxSource {
     fn sample(&mut self, out: &mut Vec<Reading>) {
-        for (i, name) in &self.gpus {
-            let Some(m) = crate::adlx::metrics(*i) else { continue };
-            let g = name.as_str();
+        {
+            let Some(m) = crate::adlx::metrics(self.idx) else { return };
+            let g = self.name.as_str();
             let mut put = |key: &str, label: &str, unit: Unit, v: f64| {
                 if v.is_finite() {
                     out.push(r(format!("gpu.{g}.{key}"), g, label, unit, v));

@@ -73,9 +73,16 @@ pub struct Gpu {
     pub can_sleep: bool,
     /// Its PnP device node: power state and device properties.
     pub devinst: Option<u32>,
+    /// PCI (bus, device, function).
+    pub pci_addr: Option<(u32, u32, u32)>,
 }
 
 impl Gpu {
+    /// LUID as the GPU load counters and ADLX write it: `luid_0x00000000_0x0000D1E2`.
+    pub fn pdh_luid(&self) -> String {
+        format!("luid_0x{:08X}_0x{:08X}", self.luid.HighPart as u32, self.luid.LowPart)
+    }
+
     /// Asleep right now (only a GPU that can sleep ever is).
     pub fn asleep(&self) -> bool {
         self.devinst.is_some_and(|d| !awake(d))
@@ -130,8 +137,8 @@ const GPU_LUID: DEVPROPKEY = DEVPROPKEY { fmtid: GUID::from_u128(0x60b193cb_5276
 
 /// Every hardware graphics adapter (not the Microsoft Basic Render Driver).
 pub fn gpus() -> Vec<Gpu> {
-    let nodes: Vec<pci::PciDevice> = pci::enumerate().into_iter().filter(|d| d.base_class == 0x03).collect();
-    let node_luid = |d: &pci::PciDevice| pci::prop_raw(d.devinst, &GPU_LUID).and_then(|b| Some(u64::from_le_bytes(b.get(..8)?.try_into().ok()?)));
+    let nodes = pci::display_nodes();
+    let node_luid = |d: &pci::DisplayNode| pci::prop_raw(d.devinst, &GPU_LUID).and_then(|b| Some(u64::from_le_bytes(b.get(..8)?.try_into().ok()?)));
     win::adapters()
         .into_iter()
         .filter(|a| !a.software)
@@ -141,7 +148,7 @@ pub fn gpus() -> Vec<Gpu> {
             let windows_says = flags & (HYBRID_DISCRETE | HYBRID_INTEGRATED) != 0;
             let integrated = if windows_says { flags & HYBRID_INTEGRATED != 0 } else { guess_integrated(vendor, &a.name, a.dedicated_vram) };
             let luid = (a.luid.HighPart as u32 as u64) << 32 | a.luid.LowPart as u64;
-            let same_ids = |d: &&pci::PciDevice| d.vendor as u32 == a.vendor_id && d.device as u32 == a.device_id;
+            let same_ids = |d: &&pci::DisplayNode| d.vendor as u32 == a.vendor_id && d.device as u32 == a.device_id;
             let devinst = nodes.iter().find(|d| node_luid(d) == Some(luid)).or_else(|| {
                 let mut m = nodes.iter().filter(same_ids);
                 match (m.next(), m.next()) {
@@ -159,6 +166,7 @@ pub fn gpus() -> Vec<Gpu> {
                 integrated_from_windows: windows_says,
                 can_sleep: flags & HYBRID_DISCRETE != 0 && flags & RUNTIME_POWER_MANAGEMENT != 0,
                 devinst: devinst.map(|d| d.devinst),
+                pci_addr: devinst.and_then(|d| d.addr),
                 name: a.name,
             }
         })
