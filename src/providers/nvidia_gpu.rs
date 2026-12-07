@@ -2,12 +2,13 @@
 //!
 //! A laptop's NVIDIA GPU sleeps while nothing uses it and any NVML question wakes it, so
 //! NVML is asked only while Windows says the GPU is awake (the sensors add more rules, see
-//! [`crate::sensors::NvidiaSource`]).
+//! [`crate::sensors::NvidiaSource`]). G-SYNC comes from NVAPI ([`crate::nvapi`]), asked
+//! only about displays this GPU drives.
 
-use super::gpu::{GpuInfo, GpuProvider};
+use super::gpu::{DriverDisplay, GpuInfo, GpuProvider, Vrr};
 use crate::model::Section;
 use crate::sensors::Source;
-use crate::{hw, nvml};
+use crate::{hw, nvapi, nvml};
 
 pub struct NvidiaGpu {
     gpu: hw::Gpu,
@@ -96,5 +97,38 @@ impl GpuProvider for NvidiaGpu {
 
     fn info(&self) -> GpuInfo {
         GpuInfo { sections: vec![self.details()], ..Default::default() }
+    }
+
+    /// G-SYNC for each display this GPU drives. A laptop's NVIDIA GPU usually drives none
+    /// (the built-in screen hangs on the integrated GPU) and may be asleep: then NVAPI is
+    /// not started at all. A GPU that drives a display is awake anyway.
+    fn displays(&self) -> Vec<DriverDisplay> {
+        let luid = self.gpu.luid;
+        let mine: Vec<_> = crate::collect::displays_win::displays()
+            .into_iter()
+            .filter(|d| d.adapter.LowPart == luid.LowPart && d.adapter.HighPart == luid.HighPart)
+            .collect();
+        if mine.is_empty() || self.gpu.asleep() {
+            return Vec::new();
+        }
+        let Ok(n) = nvapi::get() else { return Vec::new() };
+        mine.into_iter()
+            .filter_map(|d| {
+                let v = n.display_id(&d.gdi).and_then(|id| n.vrr(id)).ok()?;
+                Some(DriverDisplay {
+                    name: d.name,
+                    vendor: "NVIDIA",
+                    // Which flag means "turned on in the control panel" is not certain yet
+                    // (see docs §17): either counts as on.
+                    vrr: Some(Vrr {
+                        name: "G-SYNC",
+                        supported: v.possible,
+                        enabled: v.possible && (v.enabled || v.in_vrr_mode),
+                        how_to_enable: "NVIDIA Control Panel → Display → Set up G-SYNC → Enable G-SYNC, G-SYNC Compatible.",
+                    }),
+                    ..Default::default()
+                })
+            })
+            .collect()
     }
 }

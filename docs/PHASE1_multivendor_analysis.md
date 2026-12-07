@@ -340,3 +340,32 @@ Adrenalin 26.11.2, который сообщает ADLX 1.5.0.124 — старш
 - MSR_TURBO_RATIO_LIMIT 0x2929292929292c2c (P: 4.4 ГГц на 1–2 ядра, 4.1 ГГц на все) и 0x650 = 0x21 (E: 3.3 ГГц)
   совпадают со спецификацией — их можно показать на вкладке CPU позже.
 - 0x61C и 0x63B на этом процессоре нет (PawnIO возвращает 0xC0000096): ошибка чтения обрабатывается.
+
+## 17. Фаза 3, шаг 2: G-SYNC через NVAPI (2026-12-08)
+
+- **`src/nvapi.rs`**: своё FFI к `nvapi64.dll` из драйвера (`LoadLibraryExW` из System32, единственный экспорт
+  `nvapi_QueryInterface(id)`). Номера интерфейсов, сигнатуры и `NV_GET_VRR_INFO_V1` взяты из открытых заголовков
+  NVIDIA/nvapi (MIT, уведомление в THIRD_PARTY_NOTICES.md): `NvAPI_Initialize` 0x0150E828, `NvAPI_GetErrorMessage`
+  0x6C2D048C, `NvAPI_GetInterfaceVersionString` 0x01053FA5, `NvAPI_DISP_GetDisplayIdByDisplayName` 0xAE457190,
+  `NvAPI_Disp_GetVRRInfo` 0xDF8FDA57 (драйвер 525+). Структура: `version` (24 | 1 << 16 = 0x10018), одно `u32`
+  битовых полей от младшего бита — `bIsVRREnabled`, `bIsVRRPossible`, `bIsVRRRequested`, `bIsVRRIndicatorEnabled`,
+  `bIsDisplayInVRRMode` — и `reservedEx[4]`. Только чтение.
+- **`NvidiaGpu::displays()`**: берёт дисплеи Windows на LUID этой видеокарты. Если их нет или видеокарта спит (D3),
+  NVAPI не запускается вовсе — ноутбук с экраном на Intel не будится. Иначе ID дисплея по GDI-имени
+  (`\\.\DISPLAY1`, вторая попытка — `\\DISPLAY1`, как в примере заголовка) и `GetVRRInfo` → `Vrr { name: "G-SYNC",
+  supported: possible, enabled: possible && (enabled || in_vrr_mode) }`. Вкладка Displays показывает это так же, как
+  FreeSync («NVIDIA G-SYNC: On / Supported, off» с подсказкой, где включить).
+- **`--hwtest`**: новая часть `== nvidia nvapi` до NVML: состояние питания до и после `NvAPI_Initialize` и через 3 с
+  (будит ли NVAPI спящую видеокарту), версия NVAPI, по каждому дисплею — ID и все пять флагов VRR или ошибка.
+- На моём ПК NVIDIA нет: проверено только, что сборка, тесты и `--hwtest` работают («no NVIDIA display device»).
+
+**Не проверено, продолжить отсюда.**
+1. Какой флаг значит «G-SYNC включён в панели NVIDIA»: в заголовке `bIsVRREnabled` описан как «currently active», а
+   `bIsDisplayInVRRMode` — «display is in VRR mode». Пока любой из них считается «включён». Нужен hwtest 0.1.9 с
+   ноутбука пользователя с внешним монитором, подключённым к порту NVIDIA (HDMI у MSI GF63 обычно идёт на NVIDIA),
+   при G-SYNC включённом и выключенном, и в игре / вне игры.
+2. Будит ли `NvAPI_Initialize` спящую видеокарту (строки «power state before NVAPI / after / 3 s later»). Если да,
+   оставить правило «только когда на ней есть дисплей»; если нет, можно показывать версию NVAPI и при D3.
+3. Формат имени дисплея: какая из двух попыток срабатывает.
+4. Дальше в фазе 3: графика Intel через IGCL; тайминги Intel через IntelMCHBAR (только чтение); пределы турбо и TDP
+   на вкладке CPU; таблица проверенного железа и «testers wanted» в README.

@@ -36,6 +36,36 @@ time, not shipped. PC Info includes no NVIDIA headers or code: `src/nvml.rs` dec
 and constants it calls (all read-only) from NVIDIA's public NVML API reference documentation and looks them up in
 the DLL by name.
 
+## NVIDIA NVAPI headers (MIT)
+
+G-SYNC is read through NVAPI (`nvapi64.dll`), which is part of the NVIDIA graphics driver and is loaded at run
+time, not shipped. `src/nvapi.rs` declares the few interface numbers, function signatures and the
+`NV_GET_VRR_INFO_V1` structure it calls (all read-only), taken from NVIDIA's public NVAPI headers
+([NVIDIA/nvapi](https://github.com/NVIDIA/nvapi), `nvapi.h` and `nvapi_interface.h`), which carry this notice:
+
+```
+SPDX-FileCopyrightText: Copyright (c) 2019-2026 NVIDIA CORPORATION & AFFILIATES. All rights reserved.
+SPDX-License-Identifier: MIT
+
+Permission is hereby granted, free of charge, to any person obtaining a
+copy of this software and associated documentation files (the "Software"),
+to deal in the Software without restriction, including without limitation
+the rights to use, copy, modify, merge, publish, distribute, sublicense,
+and/or sell copies of the Software, and to permit persons to whom the
+Software is furnished to do so, subject to the following conditions:
+
+The above copyright notice and this permission notice shall be included in
+all copies or substantial portions of the Software.
+
+THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
+IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
+FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT.  IN NO EVENT SHALL
+THE AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
+LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING
+FROM, OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER
+DEALINGS IN THE SOFTWARE.
+```
+
 ## PawnIO modules
 
 `assets/pawnio/AMDFamily17.bin`, `assets/pawnio/RyzenSMU.bin` and `assets/pawnio/IntelMSR.bin` are module

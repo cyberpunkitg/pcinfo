@@ -75,7 +75,11 @@ holds the clocks back. NVML has no hotspot, memory temperature or voltage for Ge
 sleeps while nothing uses it and NVML would wake it, so on a laptop PC Info asks NVML only while Windows reports
 the GPU awake and busy (its power state and Task Manager's load counters, which do not wake it); otherwise the
 NVIDIA sensors pause. `pcinfo --hwtest nv.txt` (no administrator rights needed for this part, about 45 s) writes
-every NVML read and whether the GPU falls asleep again with and without questions.
+every NVML read and whether the GPU falls asleep again with and without questions. G-SYNC (supported / on) for monitors
+connected to an NVIDIA GPU comes from NVAPI (`nvapi64.dll`, also part of the driver) and shows on the Displays tab,
+like FreeSync for AMD; a laptop's built-in screen usually hangs on the integrated GPU, so there it shows only for an
+external monitor on the NVIDIA GPU's port. The `== nvidia nvapi` part of `--hwtest` lists what NVAPI says about
+each display.
 
 **Several GPUs** (a laptop with integrated and discrete graphics, or two cards): the GPU tests, the 3D score and the
 GPU benchmark run on the discrete GPU with the most video memory, or on the one chosen on the Stress or Benchmarks tab

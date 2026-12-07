@@ -8,6 +8,7 @@ mod ddc;
 mod export;
 mod hw;
 mod model;
+mod nvapi;
 mod nvml;
 mod providers;
 mod sensors;
@@ -164,17 +165,56 @@ fn put(o: &mut dyn std::io::Write, s: impl AsRef<str>) {
 /// reads, then 20 s with no questions and 20 s asked every second (does NVML keep a laptop
 /// GPU awake?). Takes about 45 s. Written line by line, so a crash inside NVML leaves the
 /// lines before it.
+fn nvidia_nodes() -> Vec<collect::pci::PciDevice> {
+    collect::pci::enumerate().into_iter().filter(|d| d.vendor == 0x10DE && d.base_class == 0x03).collect()
+}
+
+/// One line per NVIDIA GPU with its PCI power state (D0 awake, D3 asleep).
+fn nvidia_states(o: &mut dyn std::io::Write, nodes: &[collect::pci::PciDevice], when: &str) {
+    for d in nodes {
+        let s = hw::power_state(d.devinst).map_or("unknown".into(), |s| format!("D{s}"));
+        put(o, format!("nvidia power state {when}: {} at {:?} = {s}\n", d.name, d.addr));
+    }
+}
+
+/// NVAPI part of `--hwtest`, run before NVML wakes the GPU: does starting NVAPI wake it,
+/// and what NVAPI says about each display (G-SYNC).
+fn nvapitest(o: &mut dyn std::io::Write) {
+    let nodes = nvidia_nodes();
+    if nodes.is_empty() {
+        return put(o, "nvapi: no NVIDIA display device\n");
+    }
+    nvidia_states(o, &nodes, "before NVAPI");
+    put(o, format!("nvapi64.dll found: {}\n", nvapi::installed()));
+    let t = std::time::Instant::now();
+    let n = match nvapi::get() {
+        Ok(n) => n,
+        Err(e) => return put(o, format!("nvapi: {e}\n")),
+    };
+    put(o, format!("nvapi started in {} ms, {}\n", t.elapsed().as_millis(), n.version().as_deref().unwrap_or("no version string")));
+    nvidia_states(o, &nodes, "after NvAPI_Initialize");
+    let gpus = hw::gpus();
+    for d in collect::displays_win::displays() {
+        let gpu = gpus.iter().find(|g| g.luid.LowPart == d.adapter.LowPart && g.luid.HighPart == d.adapter.HighPart);
+        put(o, format!("display {} \"{}\" on {}: ", d.gdi, d.name, gpu.map_or("an unknown GPU", |g| g.name.trim())));
+        match n.display_id(&d.gdi) {
+            Ok(id) => match n.vrr(id) {
+                Ok(v) => put(o, format!("id 0x{id:08X}, {v:?}\n")),
+                Err(e) => put(o, format!("id 0x{id:08X}, vrr: {e}\n")),
+            },
+            Err(e) => put(o, format!("no display id: {e}\n")),
+        }
+    }
+    std::thread::sleep(std::time::Duration::from_secs(3));
+    nvidia_states(o, &nodes, "3 s later");
+}
+
 fn nvtest(o: &mut dyn std::io::Write) {
-    let nodes: Vec<_> = collect::pci::enumerate().into_iter().filter(|d| d.vendor == 0x10DE && d.base_class == 0x03).collect();
+    let nodes = nvidia_nodes();
     if nodes.is_empty() {
         return put(o, "nvidia: no NVIDIA display device\n");
     }
-    let states = |o: &mut dyn std::io::Write, when: &str| {
-        for d in &nodes {
-            let s = hw::power_state(d.devinst).map_or("unknown".into(), |s| format!("D{s}"));
-            put(o, format!("nvidia power state {when}: {} at {:?} = {s}\n", d.name, d.addr));
-        }
-    };
+    let states = |o: &mut dyn std::io::Write, when: &str| nvidia_states(o, &nodes, when);
     states(o, "before NVML");
     put(o, format!("nvml.dll found: {}\n", nvml::installed()));
     let t = std::time::Instant::now();
@@ -280,6 +320,8 @@ fn hwtest(path: Option<&str>) {
     put(o, hw::describe());
     put(o, "== amd adlx\n");
     adlxtest(o);
+    put(o, "== nvidia nvapi\n");
+    nvapitest(o);
     put(o, "== nvidia\n");
     nvtest(o);
     put(o, "== cpu\n");
