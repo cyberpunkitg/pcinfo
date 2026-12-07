@@ -26,6 +26,16 @@ pub fn create() -> (Vec<Box<dyn Source>>, Vec<String>) {
         Ok(a) => sources.push(Box::new(a)),
         Err(e) => notes.push(format!("AMD GPU telemetry (ADLX) is not available: {e}")),
     }
+    crate::crash::step("sensors: NVIDIA GPU telemetry (NVML)");
+    // NVML answers on its own thread: its first call can take a while, and a laptop GPU
+    // that is waking up answers slowly.
+    match super::nvidia::check() {
+        Ok(nodes) => sources.push(Box::new(Background::spawn("sensors-nvidia", move || {
+            Some(Box::new(super::nvidia::NvidiaSource::new(nodes)) as Box<dyn Source>)
+        }))),
+        Err(e) if e == super::nvidia::NO_GPU => {}
+        Err(e) => notes.push(format!("NVIDIA GPU telemetry is not available: {e}")),
+    }
     crate::crash::step("sensors: CPU sensors (PawnIO)");
     match AmdCpuSource::new() {
         Ok(c) => {

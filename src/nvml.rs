@@ -1,0 +1,390 @@
+//! NVIDIA GPUs through NVML, the NVIDIA Management Library that ships with every NVIDIA
+//! driver (`nvml.dll`). The functions are declared here from NVIDIA's public NVML API
+//! reference and looked up when the DLL is loaded, the same way as PawnIO: nothing of
+//! NVIDIA's is built into PC Info, and without an NVIDIA driver nothing happens.
+//!
+//! Only reading functions are used. NVML has no hotspot or memory temperature for GeForce
+//! cards and no core voltage, so those stay empty on NVIDIA.
+//!
+//! Laptops with switchable graphics (Optimus) let the NVIDIA GPU sleep (PCI power state
+//! D3) while nothing uses it, and any NVML call about the GPU wakes it up again. So the
+//! power state is read first from Windows ([`power_state`]), which does not touch the GPU,
+//! and NVML is started and asked only while the GPU is awake (D0).
+
+use std::ffi::{CStr, c_char, c_void};
+use std::sync::OnceLock;
+use windows::Win32::Foundation::HMODULE;
+use windows::Win32::System::LibraryLoader::{GetProcAddress, LOAD_LIBRARY_SEARCH_SYSTEM32, LoadLibraryExW, LoadLibraryW};
+use windows::core::{HSTRING, PCSTR};
+
+type Ret = u32;
+type Dev = *mut c_void;
+
+const SUCCESS: Ret = 0;
+
+/// `nvmlPciInfo_t` as `nvmlDeviceGetPciInfo_v3` fills it.
+#[repr(C)]
+struct PciInfo {
+    bus_id_legacy: [c_char; 16],
+    domain: u32,
+    bus: u32,
+    device: u32,
+    /// (device id << 16) | vendor id
+    pci_device_id: u32,
+    pci_subsystem_id: u32,
+    bus_id: [c_char; 32],
+}
+
+#[repr(C)]
+#[derive(Default)]
+struct Memory {
+    total: u64,
+    free: u64,
+    used: u64,
+}
+
+#[repr(C)]
+#[derive(Default)]
+struct Utilization {
+    gpu: u32,
+    memory: u32,
+}
+
+/// Every NVML function used, looked up by name; a missing one (older driver) is None and
+/// its value is simply not shown.
+macro_rules! api {
+    ($($field:ident = $name:literal ($($arg:ty),*);)*) => {
+        #[allow(dead_code)]
+        struct Api { $($field: Option<unsafe extern "C" fn($($arg),*) -> Ret>,)* }
+        impl Api {
+            unsafe fn load(lib: HMODULE) -> Api {
+                unsafe {
+                    Api { $($field: GetProcAddress(lib, PCSTR(concat!($name, "\0").as_ptr())).map(|f| std::mem::transmute(f)),)* }
+                }
+            }
+        }
+    };
+}
+
+api! {
+    init = "nvmlInit_v2"();
+    count = "nvmlDeviceGetCount_v2"(*mut u32);
+    handle = "nvmlDeviceGetHandleByIndex_v2"(u32, *mut Dev);
+    name = "nvmlDeviceGetName"(Dev, *mut c_char, u32);
+    pci = "nvmlDeviceGetPciInfo_v3"(Dev, *mut PciInfo);
+    temp = "nvmlDeviceGetTemperature"(Dev, u32, *mut u32);
+    temp_threshold = "nvmlDeviceGetTemperatureThreshold"(Dev, u32, *mut u32);
+    power = "nvmlDeviceGetPowerUsage"(Dev, *mut u32);
+    power_limit = "nvmlDeviceGetEnforcedPowerLimit"(Dev, *mut u32);
+    power_default = "nvmlDeviceGetPowerManagementDefaultLimit"(Dev, *mut u32);
+    power_range = "nvmlDeviceGetPowerManagementLimitConstraints"(Dev, *mut u32, *mut u32);
+    clock = "nvmlDeviceGetClockInfo"(Dev, u32, *mut u32);
+    max_clock = "nvmlDeviceGetMaxClockInfo"(Dev, u32, *mut u32);
+    fan = "nvmlDeviceGetFanSpeed"(Dev, *mut u32);
+    util = "nvmlDeviceGetUtilizationRates"(Dev, *mut Utilization);
+    memory = "nvmlDeviceGetMemoryInfo"(Dev, *mut Memory);
+    pcie_gen = "nvmlDeviceGetCurrPcieLinkGeneration"(Dev, *mut u32);
+    pcie_width = "nvmlDeviceGetCurrPcieLinkWidth"(Dev, *mut u32);
+    pcie_max_gen = "nvmlDeviceGetMaxPcieLinkGeneration"(Dev, *mut u32);
+    pcie_max_width = "nvmlDeviceGetMaxPcieLinkWidth"(Dev, *mut u32);
+    vbios = "nvmlDeviceGetVbiosVersion"(Dev, *mut c_char, u32);
+    driver = "nvmlSystemGetDriverVersion"(*mut c_char, u32);
+    pstate = "nvmlDeviceGetPerformanceState"(Dev, *mut u32);
+    reasons = "nvmlDeviceGetCurrentClocksThrottleReasons"(Dev, *mut u64);
+    cuda = "nvmlDeviceGetCudaComputeCapability"(Dev, *mut i32, *mut i32);
+    arch = "nvmlDeviceGetArchitecture"(Dev, *mut u32);
+    bus_width = "nvmlDeviceGetMemoryBusWidth"(Dev, *mut u32);
+    cores = "nvmlDeviceGetNumGpuCores"(Dev, *mut u32);
+}
+
+/// Clock domains of `nvmlDeviceGetClockInfo`.
+const CLOCK_GRAPHICS: u32 = 0;
+const CLOCK_MEM: u32 = 2;
+/// `NVML_TEMPERATURE_GPU`
+const TEMP_GPU: u32 = 0;
+/// `NVML_TEMPERATURE_THRESHOLD_SHUTDOWN` / `_SLOWDOWN`
+const THRESHOLD_SHUTDOWN: u32 = 0;
+const THRESHOLD_SLOWDOWN: u32 = 1;
+
+pub struct Nvml {
+    api: Api,
+    error_string: Option<unsafe extern "C" fn(Ret) -> *const c_char>,
+}
+
+/// One NVIDIA GPU as NVML sees it.
+#[derive(Clone)]
+pub struct Gpu {
+    dev: Dev,
+    pub name: String,
+    /// PCI (domain, bus, device).
+    pub bus: (u32, u32, u32),
+    pub vendor_id: u32,
+    pub device_id: u32,
+}
+
+// NVML device handles stay valid for the life of the process and NVML is thread-safe.
+unsafe impl Send for Gpu {}
+unsafe impl Sync for Gpu {}
+
+/// Live values; None where the GPU or driver does not report one.
+#[derive(Default, Debug, Clone)]
+pub struct Metrics {
+    pub temp_c: Option<f64>,
+    pub power_w: Option<f64>,
+    pub power_limit_w: Option<f64>,
+    pub clock_mhz: Option<f64>,
+    pub mem_clock_mhz: Option<f64>,
+    pub usage_pct: Option<f64>,
+    pub mem_usage_pct: Option<f64>,
+    pub fan_pct: Option<f64>,
+    pub vram_used: Option<f64>,
+    pub vram_total: Option<f64>,
+    pub pstate: Option<u32>,
+    pub reasons: Option<u64>,
+}
+
+fn load_dll() -> Option<HMODULE> {
+    unsafe {
+        // Current drivers put nvml.dll in System32; older ones only in NVSMI.
+        LoadLibraryExW(&HSTRING::from("nvml.dll"), None, LOAD_LIBRARY_SEARCH_SYSTEM32).ok().or_else(|| {
+            let base = std::env::var("ProgramFiles").unwrap_or_else(|_| r"C:\Program Files".into());
+            LoadLibraryW(&HSTRING::from(format!(r"{base}\NVIDIA Corporation\NVSMI\nvml.dll"))).ok()
+        })
+    }
+}
+
+/// Whether the NVIDIA driver's nvml.dll is there (loads it, does not start NVML).
+pub fn installed() -> bool {
+    load_dll().is_some()
+}
+
+/// NVML, started on first use. **Starting NVML can wake a sleeping laptop GPU**: call this
+/// only after [`power_state`] said the GPU is awake.
+pub fn get() -> Result<&'static Nvml, String> {
+    static NVML: OnceLock<Result<Nvml, String>> = OnceLock::new();
+    NVML.get_or_init(|| {
+        let lib = load_dll().ok_or("the NVIDIA driver's nvml.dll was not found")?;
+        let api = unsafe { Api::load(lib) };
+        let error_string = unsafe { GetProcAddress(lib, PCSTR(c"nvmlErrorString".as_ptr().cast())).map(|f| std::mem::transmute(f)) };
+        let n = Nvml { api, error_string };
+        let init = n.api.init.ok_or("nvml.dll has no nvmlInit_v2")?;
+        let r = unsafe { init() };
+        if r != SUCCESS {
+            return Err(format!("NVML did not start: {}", n.error(r)));
+        }
+        Ok(n)
+    })
+    .as_ref()
+    .map_err(|e| e.clone())
+}
+
+fn text(buf: &[c_char]) -> String {
+    unsafe { CStr::from_ptr(buf.as_ptr()) }.to_string_lossy().trim().to_string()
+}
+
+impl Nvml {
+    fn error(&self, r: Ret) -> String {
+        match self.error_string {
+            Some(f) => {
+                let p = unsafe { f(r) };
+                if p.is_null() { format!("error {r}") } else { format!("{} (error {r})", unsafe { CStr::from_ptr(p) }.to_string_lossy()) }
+            }
+            None => format!("error {r}"),
+        }
+    }
+
+    /// Calls an NVML getter with one output value; None when the function is missing or
+    /// the GPU does not support it.
+    fn one<T: Default>(&self, f: Option<unsafe extern "C" fn(Dev, *mut T) -> Ret>, d: Dev) -> Option<T> {
+        let mut v = T::default();
+        (unsafe { f?(d, &mut v) } == SUCCESS).then_some(v)
+    }
+
+    fn string(&self, f: Option<unsafe extern "C" fn(Dev, *mut c_char, u32) -> Ret>, d: Dev) -> Option<String> {
+        let mut buf = [0 as c_char; 96];
+        (unsafe { f?(d, buf.as_mut_ptr(), buf.len() as u32) } == SUCCESS).then(|| text(&buf)).filter(|s| !s.is_empty())
+    }
+
+    fn clock(&self, f: Option<unsafe extern "C" fn(Dev, u32, *mut u32) -> Ret>, d: Dev, domain: u32) -> Option<u32> {
+        let mut v = 0;
+        (unsafe { f?(d, domain, &mut v) } == SUCCESS).then_some(v)
+    }
+
+    pub fn gpus(&self) -> Vec<Gpu> {
+        let mut n = 0u32;
+        let Some(count) = self.api.count else { return Vec::new() };
+        if unsafe { count(&mut n) } != SUCCESS {
+            return Vec::new();
+        }
+        (0..n)
+            .filter_map(|i| {
+                let mut dev: Dev = std::ptr::null_mut();
+                if unsafe { self.api.handle?(i, &mut dev) } != SUCCESS {
+                    return None;
+                }
+                let mut pci = PciInfo { bus_id_legacy: [0; 16], domain: 0, bus: 0, device: 0, pci_device_id: 0, pci_subsystem_id: 0, bus_id: [0; 32] };
+                let ok = self.api.pci.is_some_and(|f| unsafe { f(dev, &mut pci) } == SUCCESS);
+                Some(Gpu {
+                    dev,
+                    name: self.string(self.api.name, dev).unwrap_or_else(|| "NVIDIA GPU".into()),
+                    bus: if ok { (pci.domain, pci.bus, pci.device) } else { (0, u32::MAX, 0) },
+                    vendor_id: pci.pci_device_id & 0xFFFF,
+                    device_id: pci.pci_device_id >> 16,
+                })
+            })
+            .collect()
+    }
+
+    pub fn metrics(&self, g: &Gpu) -> Metrics {
+        let d = g.dev;
+        let a = &self.api;
+        let mut m = Metrics::default();
+        let mut t = 0u32;
+        if a.temp.is_some_and(|f| unsafe { f(d, TEMP_GPU, &mut t) } == SUCCESS) {
+            m.temp_c = Some(t as f64);
+        }
+        m.power_w = self.one(a.power, d).map(|mw: u32| mw as f64 / 1000.0);
+        m.power_limit_w = self.one(a.power_limit, d).map(|mw: u32| mw as f64 / 1000.0);
+        m.clock_mhz = self.clock(a.clock, d, CLOCK_GRAPHICS).map(f64::from);
+        m.mem_clock_mhz = self.clock(a.clock, d, CLOCK_MEM).map(f64::from);
+        if let Some(u) = self.one(a.util, d) {
+            m.usage_pct = Some(u.gpu as f64);
+            m.mem_usage_pct = Some(u.memory as f64);
+        }
+        m.fan_pct = self.one(a.fan, d).map(f64::from);
+        if let Some(mem) = self.one(a.memory, d) {
+            m.vram_used = Some(mem.used as f64);
+            m.vram_total = Some(mem.total as f64);
+        }
+        m.pstate = self.one(a.pstate, d).filter(|p: &u32| *p <= 15);
+        m.reasons = self.one(a.reasons, d);
+        m
+    }
+
+    /// Fixed facts about the GPU for the GPU tab: (label, value).
+    pub fn details(&self, g: &Gpu) -> Vec<(String, String)> {
+        let d = g.dev;
+        let a = &self.api;
+        let mut out: Vec<(String, String)> = Vec::new();
+        let mut put = |k: &str, v: Option<String>| {
+            if let Some(v) = v {
+                out.push((k.to_string(), v));
+            }
+        };
+        let mut drv = [0 as c_char; 80];
+        put("NVIDIA driver", a.driver.and_then(|f| (unsafe { f(drv.as_mut_ptr(), drv.len() as u32) } == SUCCESS).then(|| text(&drv))));
+        put("Video BIOS", self.string(a.vbios, d));
+        let arch = self.one(a.arch, d).and_then(architecture);
+        let mut major = 0i32;
+        let mut minor = 0i32;
+        let cc = a.cuda.and_then(|f| (unsafe { f(d, &mut major, &mut minor) } == SUCCESS).then(|| format!("{major}.{minor}")));
+        put(
+            "Architecture",
+            match (arch, cc) {
+                (Some(a), Some(c)) => Some(format!("{a} (CUDA compute capability {c})")),
+                (Some(a), None) => Some(a.to_string()),
+                (None, Some(c)) => Some(format!("CUDA compute capability {c}")),
+                _ => None,
+            },
+        );
+        put("CUDA cores", self.one(a.cores, d).filter(|c: &u32| *c > 0).map(|c| c.to_string()));
+        put("Memory bus", self.one(a.bus_width, d).filter(|w: &u32| *w > 0).map(|w| format!("{w}-bit")));
+        put("Video memory (NVML)", self.one(a.memory, d).map(|m: Memory| crate::model::fmt_bytes(m.total)));
+        put("Max core clock", self.clock(a.max_clock, d, CLOCK_GRAPHICS).filter(|c| *c > 0).map(|c| format!("{c} MHz")));
+        put("Max memory clock", self.clock(a.max_clock, d, CLOCK_MEM).filter(|c| *c > 0).map(|c| format!("{c} MHz")));
+        let limit = self.one(a.power_limit, d).map(|mw: u32| mw / 1000);
+        let default = self.one(a.power_default, d).map(|mw: u32| mw / 1000);
+        let (mut lo, mut hi) = (0u32, 0u32);
+        let range = a.power_range.and_then(|f| (unsafe { f(d, &mut lo, &mut hi) } == SUCCESS && hi > 0).then(|| (lo / 1000, hi / 1000)));
+        put(
+            "Power limit",
+            limit.map(|l| {
+                let mut s = format!("{l} W");
+                if let Some(df) = default.filter(|df| *df != l) {
+                    s += &format!(" (default {df} W)");
+                }
+                if let Some((lo, hi)) = range.filter(|(lo, hi)| lo != hi) {
+                    s += &format!(", adjustable {lo}–{hi} W");
+                }
+                s
+            }),
+        );
+        let threshold = |kind: u32| {
+            let mut t = 0u32;
+            a.temp_threshold.and_then(|f| (unsafe { f(d, kind, &mut t) } == SUCCESS && t > 0).then_some(t))
+        };
+        put("Slows down at", threshold(THRESHOLD_SLOWDOWN).map(|t| format!("{t} °C")));
+        put("Shuts down at", threshold(THRESHOLD_SHUTDOWN).map(|t| format!("{t} °C")));
+        let link = |g: Option<u32>, w: Option<u32>| match (g, w) {
+            (Some(g), Some(w)) if g > 0 && w > 0 => Some(format!("PCIe {g}.0 x{w}")),
+            _ => None,
+        };
+        put("PCIe link (NVML)", link(self.one(a.pcie_gen, d), self.one(a.pcie_width, d)));
+        put("PCIe link max (NVML)", link(self.one(a.pcie_max_gen, d), self.one(a.pcie_max_width, d)));
+        out
+    }
+}
+
+pub fn architecture(a: u32) -> Option<&'static str> {
+    Some(match a {
+        2 => "Kepler",
+        3 => "Maxwell",
+        4 => "Pascal",
+        5 => "Volta",
+        6 => "Turing",
+        7 => "Ampere",
+        8 => "Ada Lovelace",
+        9 => "Hopper",
+        10 => "Blackwell",
+        _ => return None,
+    })
+}
+
+/// Why the GPU runs below its top clock right now, from the "clocks event reasons" bits.
+pub fn reasons_text(bits: u64) -> String {
+    const NAMES: [(u64, &str); 8] = [
+        (0x1, "idle"),
+        (0x2, "application clock setting"),
+        (0x4, "power limit"),
+        (0x8, "hardware slowdown"),
+        (0x20, "temperature (driver)"),
+        (0x40, "temperature (hardware)"),
+        (0x80, "power brake (hardware)"),
+        (0x100, "display clock setting"),
+    ];
+    let list: Vec<&str> = NAMES.iter().filter(|(b, _)| bits & b != 0).map(|(_, n)| *n).collect();
+    if list.is_empty() { "nothing (full speed allowed)".into() } else { list.join(", ") }
+}
+
+/// PCI power state Windows last set for a device: 0 = D0 (on) ... 3 = D3 (asleep). Read from
+/// the PnP manager (`DEVPKEY_Device_PowerData`), so the device itself is not touched.
+pub fn power_state(devinst: u32) -> Option<u32> {
+    let raw = crate::collect::pci::prop_raw(devinst, &windows::Win32::Devices::Properties::DEVPKEY_Device_PowerData)?;
+    // CM_POWER_DATA: PD_Size (u32), PD_MostRecentPowerState (DEVICE_POWER_STATE: 1 = D0 ... 4 = D3).
+    let s = u32::from_le_bytes(raw.get(4..8)?.try_into().ok()?);
+    (1..=4).contains(&s).then(|| s - 1)
+}
+
+pub fn awake(devinst: u32) -> bool {
+    // Unknown counts as awake: better one query too many than no data at all.
+    power_state(devinst).is_none_or(|s| s == 0)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn reasons() {
+        assert_eq!(reasons_text(0), "nothing (full speed allowed)");
+        assert_eq!(reasons_text(0x1), "idle");
+        assert_eq!(reasons_text(0x4 | 0x20), "power limit, temperature (driver)");
+    }
+
+    #[test]
+    fn pci_info_layout() {
+        // nvmlPciInfo_t: 16-byte legacy bus id, five u32, 32-byte bus id.
+        assert_eq!(size_of::<PciInfo>(), 16 + 5 * 4 + 32);
+        assert_eq!(std::mem::offset_of!(PciInfo, pci_device_id), 16 + 12);
+    }
+}

@@ -7,6 +7,7 @@ mod crash;
 mod ddc;
 mod export;
 mod model;
+mod nvml;
 mod sensors;
 mod stress;
 mod pawnio;
@@ -154,8 +155,65 @@ fn gl_marker() -> Option<std::path::PathBuf> {
     crash::dir().map(|d| d.join("renderer-gl.txt"))
 }
 
-fn hwtest() -> String {
+/// NVIDIA part of `--hwtest`: the GPU's power state before and after NVML starts, all NVML
+/// reads, then 20 s with no questions and 20 s asked every second (does NVML keep a laptop
+/// GPU awake?). Takes about 45 s.
+fn nvtest() -> String {
     let mut o = String::new();
+    let nodes: Vec<_> = collect::pci::enumerate().into_iter().filter(|d| d.vendor == 0x10DE && d.base_class == 0x03).collect();
+    if nodes.is_empty() {
+        return "nvidia: no NVIDIA display device\n".into();
+    }
+    let states = |o: &mut String, when: &str| {
+        for d in &nodes {
+            let s = nvml::power_state(d.devinst).map_or("unknown".into(), |s| format!("D{s}"));
+            *o += &format!("nvidia power state {when}: {} at {:?} = {s}\n", d.name, d.addr);
+        }
+    };
+    states(&mut o, "before NVML");
+    o += &format!("nvml.dll found: {}\n", nvml::installed());
+    let t = std::time::Instant::now();
+    let n = match nvml::get() {
+        Ok(n) => n,
+        Err(e) => return o + &format!("nvml: {e}\n"),
+    };
+    o += &format!("nvml started in {} ms\n", t.elapsed().as_millis());
+    states(&mut o, "after nvmlInit");
+    for g in n.gpus() {
+        o += &format!("nvml gpu {} | bus {:?} | id {:04X}:{:04X}\n", g.name, g.bus, g.vendor_id, g.device_id);
+        for (k, v) in n.details(&g) {
+            o += &format!("  {k}: {v}\n");
+        }
+        let m = n.metrics(&g);
+        o += &format!("  metrics: {m:?}\n");
+        if let Some(r) = m.reasons {
+            o += &format!("  clocks held back by: {}\n", nvml::reasons_text(r));
+        }
+    }
+    states(&mut o, "after the queries");
+    // Does the GPU fall asleep again, first with no questions, then while asked every
+    // second (as a sensor would)? Each line: seconds, then each GPU's state.
+    let line = |o: &mut String, label: &str, s: u64| {
+        let st: Vec<String> = nodes.iter().map(|d| nvml::power_state(d.devinst).map_or("?".into(), |s| format!("D{s}"))).collect();
+        *o += &format!("{label} {s:>2} s: {}\n", st.join(" "));
+    };
+    for s in 1..=20 {
+        std::thread::sleep(std::time::Duration::from_secs(1));
+        line(&mut o, "not asked", s);
+    }
+    let gpus = n.gpus();
+    for s in 1..=20 {
+        for g in &gpus {
+            let _ = n.metrics(g);
+        }
+        std::thread::sleep(std::time::Duration::from_secs(1));
+        line(&mut o, "asked every second", s);
+    }
+    o
+}
+
+fn hwtest() -> String {
+    let mut o = nvtest();
     let r = pawnio::with_amd(|a| {
         let mut o = String::new();
         for umc in [0x50000u32, 0x150000] {
@@ -214,9 +272,11 @@ fn hwtest() -> String {
         o += &format!("note: {n}
 ");
     }
-    for s in st.sensors.iter().filter(|s| s.id.starts_with("cpu.") && !s.id.starts_with("cpu.load") && !s.id.starts_with("cpu.clock")) {
-        o += &format!("sensor {} = {}
-", s.name, s.unit.format(s.value));
+    let shown = |id: &str| {
+        (id.starts_with("cpu.") && !id.starts_with("cpu.load") && !id.starts_with("cpu.clock")) || (id.starts_with("gpu.") && !id.contains(".engine."))
+    };
+    for s in st.sensors.iter().filter(|s| shown(&s.id)) {
+        o += &format!("sensor {} = {} ({})\n", s.name, s.unit.format(s.value), s.id);
     }
     o
 }

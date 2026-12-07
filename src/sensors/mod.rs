@@ -1,10 +1,10 @@
 //! Live sensors: a background sampler fills a shared [`Store`] the UI reads.
 //!
-//! Every data source implements [`Source`]. Today they are Windows performance
-//! counters, drive temperatures and memory status. GPU telemetry through AMD ADLX
-//! (temperature, hotspot, power, clocks, voltage) and CPU temperatures plug in as
-//! further sources in later stages without touching the UI.
+//! Every data source implements [`Source`]: Windows performance counters, drive
+//! temperatures, memory status, AMD GPUs (ADLX), NVIDIA GPUs (NVML), AMD CPUs (PawnIO,
+//! SMU table). All GPU sources use the same sensor names, `gpu.<adapter name>.<key>`.
 
+mod nvidia;
 mod pdh;
 pub mod smu;
 mod sources;

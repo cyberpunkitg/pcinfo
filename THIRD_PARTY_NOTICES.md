@@ -29,6 +29,13 @@ Where a crate offers a choice that includes a copyleft license (LGPL/GPL), the p
 `third_party/adlx/` holds the ADLX headers (AMD, see `ADLX SDK License Agreement.pdf` there). The ADLX runtime
 (`amdadlx64.dll`) is part of the AMD graphics driver and is loaded at run time, not shipped.
 
+## NVIDIA NVML
+
+NVIDIA GPUs are read through NVML (`nvml.dll`), which is part of the NVIDIA graphics driver and is loaded at run
+time, not shipped. PC Info includes no NVIDIA headers or code: `src/nvml.rs` declares the few functions, structures
+and constants it calls (all read-only) from NVIDIA's public NVML API reference documentation and looks them up in
+the DLL by name.
+
 ## PawnIO modules
 
 `assets/pawnio/AMDFamily17.bin` and `assets/pawnio/RyzenSMU.bin` are module blobs from

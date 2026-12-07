@@ -5,6 +5,7 @@ use super::wmi_util as w;
 use super::{d3d, displays_win, pci};
 use crate::adlx::{self, Kv};
 use crate::model::{Level, Section, fmt_bytes};
+use crate::nvml;
 use crate::win;
 
 pub fn board_partner(subsys_vendor: u32) -> Option<&'static str> {
@@ -59,6 +60,9 @@ pub fn collect() -> Vec<Section> {
         let dev_idx = devs.iter().position(|d| d.instance_id.eq_ignore_ascii_case(&pnp));
 
         let mut g = Section::new(a.name.clone());
+        // NVIDIA details first: the DirectX check below wakes a sleeping laptop GPU, and
+        // these are only read while it is already awake.
+        let nv = (a.vendor_id == 0x10DE).then(|| nvidia_section(&devs, dev_idx, a));
         // Identity
         let mut id = Section::new("Graphics card");
         if let Some((info, _)) = amd_gpu {
@@ -119,6 +123,9 @@ pub fn collect() -> Vec<Section> {
             drv.kv_opt("Driver build", adlx::get(info, "", "driver_version"));
         }
         if let Some(v) = vc {
+            if a.vendor_id == 0x10DE {
+                drv.kv_opt("NVIDIA driver", w::s(v, "DriverVersion").and_then(|d| nvidia_driver(&d)));
+            }
             drv.kv_opt("Windows driver version", w::s(v, "DriverVersion"));
             if amd_gpu.is_none()
                 && let Some(d) = w::date(v, "DriverDate")
@@ -146,6 +153,10 @@ pub fn collect() -> Vec<Section> {
                 );
             }
             g.child(dx);
+        }
+
+        if let Some(s) = nv {
+            g.child(s);
         }
 
         // Tuning capabilities
@@ -206,6 +217,63 @@ pub fn collect() -> Vec<Section> {
         out.push(s);
     }
     out
+}
+
+/// NVIDIA details from NVML. Read only while the GPU is awake: a laptop's NVIDIA GPU sleeps
+/// while nothing uses it, and asking NVML would wake it.
+fn nvidia_section(devs: &[pci::PciDevice], dev_idx: Option<usize>, a: &win::Adapter) -> Section {
+    let mut s = Section::new("NVIDIA details (NVML)");
+    if let Some(i) = dev_idx
+        && !nvml::awake(devs[i].devinst)
+    {
+        s.note(
+            "The GPU is asleep to save power (a laptop's NVIDIA GPU sleeps while nothing uses it). \
+             PC Info does not wake it for these details: start a game or a 3D app, then press Refresh.",
+        );
+        return s;
+    }
+    let n = match nvml::get() {
+        Ok(n) => n,
+        Err(e) => {
+            s.note(format!("{e}."));
+            return s;
+        }
+    };
+    let gpus = n.gpus();
+    let addr = dev_idx.and_then(|i| devs[i].addr);
+    let Some(g) = gpus
+        .iter()
+        .find(|g| addr.is_some_and(|(b, d, _)| g.bus.1 == b && g.bus.2 == d))
+        .or_else(|| gpus.iter().find(|g| g.vendor_id == a.vendor_id && g.device_id == a.device_id))
+    else {
+        s.note("NVML does not list this GPU.");
+        return s;
+    };
+    // The driver number is in the Driver section already.
+    for (k, v) in n.details(g).into_iter().filter(|(k, _)| k != "NVIDIA driver") {
+        s.kv(k, v);
+    }
+    let m = n.metrics(g);
+    if let Some(p) = m.pstate {
+        s.kv("Performance state now", format!("P{p}{}", if p == 0 { " (highest)" } else { "" }));
+    }
+    if let Some(r) = m.reasons {
+        s.kv("Clocks held back by", nvml::reasons_text(r));
+    }
+    s
+}
+
+/// NVIDIA's own driver number from the Windows one: the last five digits, so
+/// 32.0.15.6614 is 566.14.
+fn nvidia_driver(windows: &str) -> Option<String> {
+    let p: Vec<&str> = windows.trim().split('.').collect();
+    let [_, _, a, b] = p[..] else { return None };
+    let digits = format!("{a}{b:0>4}");
+    if digits.len() < 5 || !digits.bytes().all(|c| c.is_ascii_digit()) {
+        return None;
+    }
+    let d = &digits[digits.len() - 5..];
+    Some(format!("{}.{}", &d[..3], &d[3..]))
 }
 
 fn driver_age(s: &mut Section, key: &str, date: &str) {
@@ -364,4 +432,16 @@ fn tuning_section(caps: &Kv) -> Section {
     t.child(fan);
     t.note("What the driver exposes. Change these on the GPU Tuning tab: presets, confirmation before applying and crash protection.");
     t
+}
+
+#[cfg(test)]
+mod tests {
+    #[test]
+    fn nvidia_driver_number() {
+        assert_eq!(super::nvidia_driver("32.0.15.6614").as_deref(), Some("566.14"));
+        assert_eq!(super::nvidia_driver("31.0.15.5222").as_deref(), Some("552.22"));
+        assert_eq!(super::nvidia_driver("27.21.14.5671").as_deref(), Some("456.71"));
+        assert_eq!(super::nvidia_driver("26.21.14.90").as_deref(), Some("400.90"));
+        assert_eq!(super::nvidia_driver("unknown"), None);
+    }
 }

@@ -53,6 +53,16 @@ Vulkan) cannot open the window, PC Info starts again with OpenGL and keeps using
 window is drawn on the GPU of the main screen, so a laptop's NVIDIA/AMD GPU can sleep while PC Info is open.
 `PCINFO_CRASH_TEST=panic|native|renderer` checks this handling, `PCINFO_NO_DIALOGS=1` hides the message box.
 
+**NVIDIA GPUs** are read through NVML, the library that comes with the NVIDIA driver (`nvml.dll`; nothing of
+NVIDIA's is shipped with PC Info): temperature, board power and its limit, core and memory clocks, usage, fan
+speed on the Sensors tab (same names as for AMD, so limits and reports work alike), and on the GPU tab
+architecture, CUDA cores, memory bus, VBIOS, power limit range, slowdown / shutdown temperatures, P-state and what
+holds the clocks back. NVML has no hotspot, memory temperature or voltage for GeForce cards. A laptop's NVIDIA GPU
+sleeps while nothing uses it and NVML would wake it, so on a laptop PC Info asks NVML only while Windows reports
+the GPU awake and busy (its power state and Task Manager's load counters, which do not wake it); otherwise the
+NVIDIA sensors pause. `pcinfo --hwtest nv.txt` (no administrator rights needed for this part, about 45 s) writes
+every NVML read and whether the GPU falls asleep again with and without questions.
+
 Diagnostics: `PCINFO_GPU_BACKEND=dx12|vulkan` picks the API of the GPU tests, `PCINFO_GPU_TRACE=<file>` logs the
 steps of opening the GPU, `PCINFO_STRESS_FAULT=<logical processor>|vram|3d` injects an error to check that a test catches it.
 
