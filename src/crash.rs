@@ -96,6 +96,24 @@ fn tell(kind: &str, summary: &str, log: Option<PathBuf>) {
 /// The window runs (not a command-line mode).
 static GUI: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
 
+/// A report being written (`--hwtest`): a crash adds a line to it too, so the file itself
+/// says that the run did not finish and why.
+static REPORT: Mutex<Option<PathBuf>> = Mutex::new(None);
+
+pub fn also_report_to(path: &std::path::Path) {
+    if let Ok(mut r) = REPORT.lock() {
+        *r = Some(path.to_path_buf());
+    }
+}
+
+fn note_in_report(summary: &str) {
+    // try_lock: never wait inside a crash handler.
+    let Some(p) = REPORT.try_lock().ok().and_then(|r| r.clone()) else { return };
+    if let Ok(mut f) = std::fs::OpenOptions::new().append(true).open(p) {
+        let _ = writeln!(f, "== crashed: {summary}");
+    }
+}
+
 pub fn install(gui: bool) {
     GUI.store(gui, std::sync::atomic::Ordering::Relaxed);
     let default = std::panic::take_hook();
@@ -110,6 +128,7 @@ pub fn install(gui: bool) {
         let thread = std::thread::current().name().unwrap_or("unnamed").to_string();
         let bt = std::backtrace::Backtrace::force_capture();
         let log = write("panic", &format!("thread '{thread}' panicked at {place}:\n{msg}\n\n{bt}"));
+        note_in_report(&format!("panic in thread '{thread}' at {place}: {msg}"));
         // A panic on a helper thread only ends that thread (the tab or sensor it served
         // stops updating); on the main thread the program ends.
         if gui && std::thread::current().name() == Some("main") {
@@ -130,6 +149,7 @@ unsafe extern "system" fn native_gui(e: *const windows::Win32::System::Diagnosti
 
 unsafe extern "system" fn native_quiet(e: *const windows::Win32::System::Diagnostics::Debug::EXCEPTION_POINTERS) -> i32 {
     let (summary, _) = native(e);
+    note_in_report(&summary);
     eprintln!("{summary}");
     0
 }

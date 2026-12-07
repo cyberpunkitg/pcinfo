@@ -34,7 +34,7 @@ fn main() -> eframe::Result {
     // file, for checking the register decoding from an elevated prompt.
     let args: Vec<String> = std::env::args().collect();
     if let Some(i) = args.iter().position(|a| a == "--hwtest") {
-        hwtest(args.get(i + 1).map_or("hwtest.txt", |s| s.as_str()));
+        hwtest(args.get(i + 1).filter(|a| !a.starts_with("--")).map(|s| s.as_str()));
         return Ok(());
     }
     // `pcinfo --stress <test> <seconds> [key=value ...]`: run a stress test without a window
@@ -236,24 +236,36 @@ fn adlxtest(o: &mut dyn std::io::Write) {
     }
 }
 
-/// `pcinfo --hwtest <file>`: what PC Info finds and reads on this machine, for checking it
-/// on hardware we do not have here. The first line names the version; the file is written
-/// part by part (each part starts with "==", the last line is "== done"), so a crash
-/// leaves everything before it and shows where it happened.
-fn hwtest(path: &str) {
+/// `pcinfo --hwtest [file]`: what PC Info finds and reads on this machine, for checking it
+/// on hardware we do not have here. Without a file (or when its folder does not exist) it
+/// goes to the Desktop as `pcinfo-hwtest.txt`. The first line names the version; the file
+/// is written part by part (each part starts with "==", the last line is "== done", a
+/// crash adds "== crashed: ..."), so a run that stopped still shows how far it got.
+fn hwtest(path: Option<&str>) {
     #[cfg(not(debug_assertions))]
     unsafe {
-        // Release builds use the GUI subsystem; attach to the parent console for the message.
+        // Release builds use the GUI subsystem; attach to the parent console for the messages.
         let _ = windows::Win32::System::Console::AttachConsole(u32::MAX);
     }
-    let path = std::path::absolute(path).unwrap_or_else(|_| path.into());
+    let desktop = export::desktop();
+    let mut path = match path {
+        Some(p) => std::path::absolute(p).unwrap_or_else(|_| p.into()),
+        None => desktop.join("pcinfo-hwtest.txt"),
+    };
+    if path.parent().is_some_and(|d| !d.is_dir()) {
+        let name = path.file_name().map_or("pcinfo-hwtest.txt".into(), |n| n.to_owned());
+        println!("hwtest: {} does not exist, writing to the Desktop instead", path.parent().unwrap_or(&path).display());
+        path = desktop.join(name);
+    }
     let mut f = match std::fs::File::create(&path) {
         Ok(f) => f,
         Err(e) => {
-            eprintln!("hwtest: cannot write {}: {e}", path.display());
+            println!("hwtest: cannot write {}: {e}", path.display());
             return;
         }
     };
+    println!("hwtest: writing {} (about a minute). Wait for \"hwtest finished\" before sending it.", path.display());
+    crash::also_report_to(&path);
     let o: &mut dyn std::io::Write = &mut f;
     put(
         o,
@@ -286,7 +298,7 @@ fn hwtest(path: &str) {
         put(o, format!("sensor {} = {} ({})\n", s.name, s.unit.format(s.value), s.id));
     }
     put(o, "== done\n");
-    println!("hwtest written to {}", path.display());
+    println!("hwtest finished: {}", path.display());
 }
 
 fn dump() {

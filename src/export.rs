@@ -133,9 +133,20 @@ pub fn json(tabs: &[(&str, Vec<Section>)], sensors: &[Sensor]) -> String {
 }
 
 pub fn documents() -> PathBuf {
-    use windows::Win32::UI::Shell::{FOLDERID_Documents, KF_FLAG_DEFAULT, SHGetKnownFolderPath};
+    known_folder(&windows::Win32::UI::Shell::FOLDERID_Documents, "Documents")
+}
+
+/// The Desktop folder where it really is: OneDrive often moves it out of the profile
+/// (`C:\Users\<name>\OneDrive\Desktop`), so `%USERPROFILE%\Desktop` may not exist.
+pub fn desktop() -> PathBuf {
+    known_folder(&windows::Win32::UI::Shell::FOLDERID_Desktop, "Desktop")
+}
+
+/// A Windows known folder; `fallback` under the user profile if Windows does not say.
+fn known_folder(id: &windows::core::GUID, fallback: &str) -> PathBuf {
+    use windows::Win32::UI::Shell::{KF_FLAG_DEFAULT, SHGetKnownFolderPath};
     unsafe {
-        if let Ok(p) = SHGetKnownFolderPath(&FOLDERID_Documents, KF_FLAG_DEFAULT, None) {
+        if let Ok(p) = SHGetKnownFolderPath(id, KF_FLAG_DEFAULT, None) {
             let s = p.to_string().unwrap_or_default();
             windows::Win32::System::Com::CoTaskMemFree(Some(p.0 as _));
             if !s.is_empty() {
@@ -143,7 +154,7 @@ pub fn documents() -> PathBuf {
             }
         }
     }
-    PathBuf::from(std::env::var("USERPROFILE").unwrap_or_else(|_| ".".into())).join("Documents")
+    PathBuf::from(std::env::var("USERPROFILE").unwrap_or_else(|_| ".".into())).join(fallback)
 }
 
 /// Writes both files; returns the HTML file's path.
