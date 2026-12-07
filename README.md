@@ -90,4 +90,5 @@ package power (AMD Ryzen 7000/9000). From the SMU's power-management table it al
 per-core voltage, power, temperature and clock (Ryzen 9000; table layouts 0x00620105, 0x00621102, 0x00620205,
 0x00621202; Ryzen 7000: 0x00540004). The stress tests use the core voltage for their CPU voltage limit. The
 modules come from namazso/PawnIO.Modules (LGPL-2.1, `assets/pawnio/`); only read functions are called.
-`pcinfo --hwtest <file>` writes the raw register reads and the whole SMU table to a file.
+`pcinfo --hwtest <file>` writes the raw register reads and the whole SMU table to a file. Its first line names the
+version; it is written part by part and ends with `== done`, so a run that crashed still shows how far it got.

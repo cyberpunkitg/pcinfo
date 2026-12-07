@@ -34,8 +34,7 @@ fn main() -> eframe::Result {
     // file, for checking the register decoding from an elevated prompt.
     let args: Vec<String> = std::env::args().collect();
     if let Some(i) = args.iter().position(|a| a == "--hwtest") {
-        let out = args.get(i + 1).cloned().unwrap_or_else(|| "hwtest.txt".into());
-        let _ = std::fs::write(out, hwtest());
+        hwtest(args.get(i + 1).map_or("hwtest.txt", |s| s.as_str()));
         return Ok(());
     }
     // `pcinfo --stress <test> <seconds> [key=value ...]`: run a stress test without a window
@@ -157,51 +156,55 @@ fn gl_marker() -> Option<std::path::PathBuf> {
     crash::dir().map(|d| d.join("renderer-gl.txt"))
 }
 
+fn put(o: &mut dyn std::io::Write, s: impl AsRef<str>) {
+    let _ = o.write_all(s.as_ref().as_bytes());
+}
+
 /// NVIDIA part of `--hwtest`: the GPU's power state before and after NVML starts, all NVML
 /// reads, then 20 s with no questions and 20 s asked every second (does NVML keep a laptop
-/// GPU awake?). Takes about 45 s.
-fn nvtest() -> String {
-    let mut o = String::new();
+/// GPU awake?). Takes about 45 s. Written line by line, so a crash inside NVML leaves the
+/// lines before it.
+fn nvtest(o: &mut dyn std::io::Write) {
     let nodes: Vec<_> = collect::pci::enumerate().into_iter().filter(|d| d.vendor == 0x10DE && d.base_class == 0x03).collect();
     if nodes.is_empty() {
-        return "nvidia: no NVIDIA display device\n".into();
+        return put(o, "nvidia: no NVIDIA display device\n");
     }
-    let states = |o: &mut String, when: &str| {
+    let states = |o: &mut dyn std::io::Write, when: &str| {
         for d in &nodes {
             let s = hw::power_state(d.devinst).map_or("unknown".into(), |s| format!("D{s}"));
-            *o += &format!("nvidia power state {when}: {} at {:?} = {s}\n", d.name, d.addr);
+            put(o, format!("nvidia power state {when}: {} at {:?} = {s}\n", d.name, d.addr));
         }
     };
-    states(&mut o, "before NVML");
-    o += &format!("nvml.dll found: {}\n", nvml::installed());
+    states(o, "before NVML");
+    put(o, format!("nvml.dll found: {}\n", nvml::installed()));
     let t = std::time::Instant::now();
     let n = match nvml::get() {
         Ok(n) => n,
-        Err(e) => return o + &format!("nvml: {e}\n"),
+        Err(e) => return put(o, format!("nvml: {e}\n")),
     };
-    o += &format!("nvml started in {} ms\n", t.elapsed().as_millis());
-    states(&mut o, "after nvmlInit");
+    put(o, format!("nvml started in {} ms\n", t.elapsed().as_millis()));
+    states(o, "after nvmlInit");
     for g in n.gpus() {
-        o += &format!("nvml gpu {} | bus {:?} | id {:04X}:{:04X}\n", g.name, g.bus, g.vendor_id, g.device_id);
+        put(o, format!("nvml gpu {} | bus {:?} | id {:04X}:{:04X}\n", g.name, g.bus, g.vendor_id, g.device_id));
         for (k, v) in n.details(&g) {
-            o += &format!("  {k}: {v}\n");
+            put(o, format!("  {k}: {v}\n"));
         }
         let m = n.metrics(&g);
-        o += &format!("  metrics: {m:?}\n");
+        put(o, format!("  metrics: {m:?}\n"));
         if let Some(r) = m.reasons {
-            o += &format!("  clocks held back by: {}\n", nvml::reasons_text(r));
+            put(o, format!("  clocks held back by: {}\n", nvml::reasons_text(r)));
         }
     }
-    states(&mut o, "after the queries");
+    states(o, "after the queries");
     // Does the GPU fall asleep again, first with no questions, then while asked every
     // second (as a sensor would)? Each line: seconds, then each GPU's state.
-    let line = |o: &mut String, label: &str, s: u64| {
+    let line = |o: &mut dyn std::io::Write, label: &str, s: u64| {
         let st: Vec<String> = nodes.iter().map(|d| hw::power_state(d.devinst).map_or("?".into(), |s| format!("D{s}"))).collect();
-        *o += &format!("{label} {s:>2} s: {}\n", st.join(" "));
+        put(o, format!("{label} {s:>2} s: {}\n", st.join(" ")));
     };
     for s in 1..=20 {
         std::thread::sleep(std::time::Duration::from_secs(1));
-        line(&mut o, "not asked", s);
+        line(o, "not asked", s);
     }
     let gpus = n.gpus();
     for s in 1..=20 {
@@ -209,29 +212,59 @@ fn nvtest() -> String {
             let _ = n.metrics(g);
         }
         std::thread::sleep(std::time::Duration::from_secs(1));
-        line(&mut o, "asked every second", s);
+        line(o, "asked every second", s);
     }
-    o
 }
 
-fn hwtest() -> String {
-    let mut o = hw::describe();
-    o += &nvtest();
-    o += &providers::cpu::get().hwtest();
+/// `pcinfo --hwtest <file>`: what PC Info finds and reads on this machine, for checking it
+/// on hardware we do not have here. The first line names the version; the file is written
+/// part by part (each part starts with "==", the last line is "== done"), so a crash
+/// leaves everything before it and shows where it happened.
+fn hwtest(path: &str) {
+    #[cfg(not(debug_assertions))]
+    unsafe {
+        // Release builds use the GUI subsystem; attach to the parent console for the message.
+        let _ = windows::Win32::System::Console::AttachConsole(u32::MAX);
+    }
+    let path = std::path::absolute(path).unwrap_or_else(|_| path.into());
+    let mut f = match std::fs::File::create(&path) {
+        Ok(f) => f,
+        Err(e) => {
+            eprintln!("hwtest: cannot write {}: {e}", path.display());
+            return;
+        }
+    };
+    let o: &mut dyn std::io::Write = &mut f;
+    put(
+        o,
+        format!(
+            "PC Info {} hwtest, {}, {}\n",
+            env!("CARGO_PKG_VERSION"),
+            chrono::Local::now().format("%Y-%m-%d %H:%M"),
+            if win::is_admin() { "as administrator" } else { "not as administrator" }
+        ),
+    );
+    put(o, "== hardware\n");
+    put(o, hw::describe());
+    put(o, "== nvidia\n");
+    nvtest(o);
+    put(o, "== cpu\n");
+    put(o, providers::cpu::get().hwtest());
+    put(o, "== sensors\n");
     let store = sensors::start(|| {});
     std::thread::sleep(std::time::Duration::from_millis(3500));
     let st = store.lock().unwrap();
     for n in &st.notes {
-        o += &format!("note: {n}
-");
+        put(o, format!("note: {n}\n"));
     }
     let shown = |id: &str| {
         (id.starts_with("cpu.") && !id.starts_with("cpu.load") && !id.starts_with("cpu.clock")) || (id.starts_with("gpu.") && !id.contains(".engine."))
     };
     for s in st.sensors.iter().filter(|s| shown(&s.id)) {
-        o += &format!("sensor {} = {} ({})\n", s.name, s.unit.format(s.value), s.id);
+        put(o, format!("sensor {} = {} ({})\n", s.name, s.unit.format(s.value), s.id));
     }
-    o
+    put(o, "== done\n");
+    println!("hwtest written to {}", path.display());
 }
 
 fn dump() {
