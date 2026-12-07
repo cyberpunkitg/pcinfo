@@ -424,6 +424,9 @@ impl StressUi {
         let gpu = confirms_gpu(self.s.test, &self.s);
         let mut open = false;
         ui.add_enabled_ui(!busy, |ui| {
+            if uses_gpu(self.s.test, &self.s) {
+                test_gpu_picker(ui, "stress-gpu");
+            }
             match self.s.test {
                 Test::Cpu => cpu_settings(ui, &mut self.s.cpu, false, topo),
                 Test::CpuRam => cpu_settings(ui, &mut self.s.cpu_ram, true, topo),
@@ -468,8 +471,12 @@ impl StressUi {
         let busy = self.running();
         let preset = self.preset();
         let gpu = self.s.plans.get(self.s.plan).is_some_and(|p| p.steps.iter().any(|&(t, _)| confirms_gpu(t, &self.s)));
+        let gpu_steps = self.s.plans.get(self.s.plan).is_some_and(|p| p.steps.iter().any(|&(t, _)| uses_gpu(t, &self.s)));
         let mut open = false;
         ui.add_enabled_ui(!busy, |ui| {
+            if gpu_steps {
+                test_gpu_picker(ui, "plan-gpu");
+            }
             ui.horizontal_wrapped(|ui| {
                 for (i, p) in self.s.plans.iter().enumerate() {
                     if ui.selectable_label(self.s.plan == i, RichText::new(&p.name).size(14.0)).clicked() {
@@ -1159,9 +1166,49 @@ fn live(ui: &mut Ui, test: Test, run: &Run, snap: &[Sensor], now: f64, topo: &To
     });
 }
 
-/// The first GPU sensor whose id ends with `suffix` (ids are `gpu.<name>.<source>.<key>`).
+/// The sensor of the GPU the tests run on whose id ends with `suffix` (ids are
+/// `gpu.<name>.<key>`).
 fn gpu_sensor<'a>(snap: &'a [Sensor], suffix: &str) -> Option<&'a Sensor> {
-    snap.iter().find(|s| s.id.starts_with("gpu.") && s.id.ends_with(suffix))
+    crate::stress::gpu::test_sensors(snap, suffix).next()
+}
+
+/// The test runs on the GPU, so which GPU matters.
+fn uses_gpu(test: Test, s: &Saved) -> bool {
+    match test {
+        Test::Adaptive3d | Test::Vram | Test::Power => true,
+        Test::Combined => s.combined.gpu3d || s.combined.vram,
+        _ => false,
+    }
+}
+
+/// "GPU [choice]": the GPU the GPU tests and the 3D score run on. Shown only with two or more
+/// GPUs. The choice is kept by [`crate::stress::gpu::choose`], for both tabs.
+pub fn test_gpu_picker(ui: &mut Ui, id: &str) {
+    use crate::stress::gpu::{self as sg, TestGpu};
+    let list = sg::gpus();
+    let Some(current) = sg::test_gpu() else { return };
+    if list.len() < 2 {
+        return;
+    }
+    let label = |g: &TestGpu| {
+        if g.integrated { format!("{} (integrated)", g.name) } else { format!("{} ({} video memory)", g.name, scpu::bytes(g.vram as usize)) }
+    };
+    let default = sg::default_gpu(list).map(|g| g.name.clone());
+    ui.horizontal(|ui| {
+        ui.label(RichText::new("GPU").strong());
+        egui::ComboBox::from_id_salt(id).selected_text(label(&current)).show_ui(ui, |ui| {
+            for g in list {
+                if ui.selectable_label(g.name == current.name, label(g)).clicked() {
+                    // The default is not written down: a faster card added later becomes it.
+                    sg::choose((Some(&g.name) != default.as_ref()).then(|| g.name.clone()));
+                }
+            }
+        });
+        if current.integrated {
+            ui.label(RichText::new("Integrated graphics share the processor's power and cooling.").weak());
+        }
+    });
+    ui.add_space(4.0);
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -1230,7 +1277,7 @@ fn top_bar(ui: &mut Ui, snap: &[Sensor], run: Option<&Run>, topo: &Topology) {
                 item(ui, "clock", format!("{:.0} MHz", s.value));
             }
             if let Some(s) = gpu(".vram") {
-                let total = crate::stress::gpu::main_gpu().map(|g| format!(" / {:.1}", g.1 as f64 / 1e9)).unwrap_or_default();
+                let total = crate::stress::gpu::test_gpu().filter(|g| !g.integrated).map(|g| format!(" / {:.1}", g.vram as f64 / 1e9)).unwrap_or_default();
                 item(ui, "VRAM", format!("{:.1}{total} GB", s.value / 1e9));
             }
         });
@@ -1422,7 +1469,7 @@ fn memory_settings(ui: &mut Ui, s: &mut MemSettings, topo: &Topology) {
 }
 
 fn vram_settings(ui: &mut Ui, s: &mut VramSettings) {
-    let main = crate::stress::gpu::main_gpu();
+    let main = crate::stress::gpu::test_gpu().map(|g| (g.name, g.vram));
     egui::Grid::new("vram-amount").num_columns(2).spacing([18.0, 8.0]).show(ui, |ui| {
         ui.label("Amount");
         ui.horizontal(|ui| {

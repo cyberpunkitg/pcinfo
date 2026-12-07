@@ -94,7 +94,7 @@ impl GpuProvider for AmdGpu {
         let (index, info) = self.adlx.as_ref().map_err(String::clone)?;
         // The name ADLX gives: saved presets and the crash guard find their GPU by it.
         let name = adlx::get(info, "", "name").unwrap_or("AMD GPU").to_string();
-        Ok(Arc::new(AdlxTuner { index: *index, name }))
+        Ok(Arc::new(AdlxTuner { index: *index, name, adapter: self.gpu.name.clone(), integrated: self.gpu.integrated }))
     }
 
     fn displays(&self) -> Vec<DriverDisplay> {
@@ -149,11 +149,22 @@ impl GpuProvider for AmdGpu {
 struct AdlxTuner {
     index: usize,
     name: String,
+    /// The Windows adapter name: the GPU's sensor group (as is, not trimmed).
+    adapter: String,
+    integrated: bool,
 }
 
 impl GpuTuner for AdlxTuner {
     fn name(&self) -> &str {
         &self.name
+    }
+
+    fn adapter(&self) -> &str {
+        &self.adapter
+    }
+
+    fn integrated(&self) -> bool {
+        self.integrated
     }
 
     fn caps(&self) -> Result<Caps, String> {

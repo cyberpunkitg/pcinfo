@@ -30,6 +30,134 @@ pub fn trace(what: &str) {
     }
 }
 
+// ---------------------------------------------------------------------------
+// Which GPU the tests run on
+
+/// A GPU the tests can run on, as Windows lists it.
+#[derive(Clone, Debug)]
+pub struct TestGpu {
+    /// The adapter name, as the GPU's sensors are grouped (`gpu.<name>.temp`), trimmed.
+    pub name: String,
+    /// Dedicated video memory (bytes).
+    pub vram: u64,
+    pub vendor_id: u32,
+    pub device_id: u32,
+    pub integrated: bool,
+}
+
+static LIST: std::sync::OnceLock<Vec<TestGpu>> = std::sync::OnceLock::new();
+
+fn read_list() -> Vec<TestGpu> {
+    trace("gpu list");
+    crate::hw::gpus()
+        .into_iter()
+        .map(|g| TestGpu { name: g.name.trim().to_string(), vram: g.dedicated_vram, vendor_id: g.vendor_id, device_id: g.device_id, integrated: g.integrated })
+        .collect()
+}
+
+/// The GPUs, waiting for Windows if needed (it waits for the graphics lock: never call
+/// this on the UI thread).
+fn list() -> &'static [TestGpu] {
+    LIST.get_or_init(read_list)
+}
+
+/// The GPUs, for the UI: read on a thread of its own the first time, empty until then.
+pub fn gpus() -> &'static [TestGpu] {
+    static STARTED: std::sync::Once = std::sync::Once::new();
+    STARTED.call_once(|| {
+        std::thread::spawn(|| {
+            let _ = list();
+        });
+    });
+    LIST.get().map_or(&[], Vec::as_slice)
+}
+
+/// `%LOCALAPPDATA%\pcinfo\test-gpu.txt`: the name of the GPU chosen for the tests. The
+/// Stress and Benchmarks tabs both choose it, so it lives here and not in either's settings.
+fn chosen_path() -> Option<std::path::PathBuf> {
+    Some(std::path::PathBuf::from(std::env::var_os("LOCALAPPDATA")?).join("pcinfo").join("test-gpu.txt"))
+}
+
+/// The chosen GPU's name (None: the default), read from its file once.
+static CHOSEN: Mutex<Option<Option<String>>> = Mutex::new(None);
+
+/// The GPU name the user chose for the tests; None means the default ([`default_gpu`]).
+pub fn chosen() -> Option<String> {
+    let mut c = CHOSEN.lock().unwrap();
+    c.get_or_insert_with(|| {
+        chosen_path().and_then(|p| std::fs::read_to_string(p).ok()).map(|s| s.trim().to_string()).filter(|s| !s.is_empty())
+    })
+    .clone()
+}
+
+/// Sets the GPU for the tests (None: back to the default) and keeps the choice.
+pub fn choose(name: Option<String>) {
+    if let Some(p) = chosen_path() {
+        let _ = match &name {
+            Some(n) => std::fs::create_dir_all(p.parent().unwrap()).and_then(|_| std::fs::write(&p, n)),
+            None => std::fs::remove_file(&p),
+        };
+    }
+    *CHOSEN.lock().unwrap() = Some(name);
+}
+
+/// Uses the GPU whose name contains `part` for this process only, without keeping it
+/// (`gpu=<part>` on the command line).
+pub fn choose_for_now(part: &str) {
+    *CHOSEN.lock().unwrap() = Some(Some(part.to_string()));
+}
+
+/// Without a choice: the discrete GPU with the most video memory (the fastest, nearly
+/// always), else the integrated one.
+pub fn default_gpu(list: &[TestGpu]) -> Option<&TestGpu> {
+    list.iter().max_by_key(|g| (!g.integrated, g.vram))
+}
+
+/// The chosen GPU in `list` (by its name, or a part of it from the command line), else
+/// the default.
+fn pick<'a>(list: &'a [TestGpu], chosen: Option<&str>) -> Option<&'a TestGpu> {
+    let by_name = chosen.and_then(|c| {
+        let c = c.trim().to_lowercase();
+        list.iter().find(|g| g.name.to_lowercase() == c).or_else(|| list.iter().find(|g| g.name.to_lowercase().contains(&c)))
+    });
+    by_name.or_else(|| default_gpu(list))
+}
+
+/// The GPU the GPU tests and the 3D score run on, and whose sensors their limits, charts
+/// and reports use. For the UI: None until the GPU list is read.
+pub fn test_gpu() -> Option<TestGpu> {
+    pick(gpus(), chosen().as_deref()).cloned()
+}
+
+/// Of the GPU sensors whose id ends with `suffix` (`.temp`, `.tbp`...), the ones of the
+/// GPU the tests run on: the highest value. While that GPU is not known yet (the first
+/// second), the highest of all GPUs.
+pub fn sensor_max(snap: &[crate::sensors::Sensor], suffix: &str) -> Option<f64> {
+    test_sensors(snap, suffix).map(|s| s.value).reduce(f64::max)
+}
+
+/// The sensors of the GPU the tests run on whose id ends with `suffix` (of every GPU while
+/// that GPU is not known yet).
+pub fn test_sensors<'a>(snap: &'a [crate::sensors::Sensor], suffix: &str) -> impl Iterator<Item = &'a crate::sensors::Sensor> + use<'a> {
+    let name = test_gpu().map(|g| g.name);
+    let suffix = suffix.to_string();
+    snap.iter().filter(move |s| s.id.starts_with("gpu.") && s.id.ends_with(&suffix) && name.as_ref().is_none_or(|n| s.group.trim() == n))
+}
+
+/// The wgpu adapter of `want`: same PCI IDs, the same name first, Direct3D 12 before Vulkan.
+fn find_adapter(instance: &wgpu::Instance, backends: wgpu::Backends, want: &TestGpu) -> Option<wgpu::Adapter> {
+    let all = pollster::block_on(instance.enumerate_adapters(backends));
+    all.into_iter()
+        .filter(|a| {
+            let i = a.get_info();
+            i.vendor == want.vendor_id && i.device == want.device_id
+        })
+        .max_by_key(|a| {
+            let i = a.get_info();
+            (i.name.trim() == want.name, i.backend == wgpu::Backend::Dx12)
+        })
+}
+
 pub fn open() -> Result<Gpu, String> {
     let mut desc = wgpu::InstanceDescriptor::new_without_display_handle();
     // `PCINFO_GPU_BACKEND` = dx12 | vulkan picks one API (for comparing drivers).
@@ -38,17 +166,24 @@ pub fn open() -> Result<Gpu, String> {
         Ok("vulkan") => wgpu::Backends::VULKAN,
         _ => wgpu::Backends::DX12 | wgpu::Backends::VULKAN,
     };
+    let backends = desc.backends;
     trace("instance");
     // Ask for "out of memory" errors before the driver starts paging video memory to RAM.
     desc.memory_budget_thresholds = wgpu::MemoryBudgetThresholds { for_resource_creation: Some(92), for_device_loss: None };
+    // Read before the graphics lock below: reading the list takes it too.
+    let want = pick(list(), chosen().as_deref()).cloned();
     let gfx = crate::win::gfx_lock();
     let instance = wgpu::Instance::new(desc);
     trace("request_adapter");
-    let adapter = pollster::block_on(instance.request_adapter(&wgpu::RequestAdapterOptions {
-        power_preference: wgpu::PowerPreference::HighPerformance,
-        ..Default::default()
-    }))
-    .map_err(|e| format!("no GPU for the test: {e}"))?;
+    let adapter = match want.as_ref().and_then(|w| find_adapter(&instance, backends, w)) {
+        Some(a) => a,
+        // Not found among wgpu's adapters (or no GPU list): the most powerful GPU.
+        None => pollster::block_on(instance.request_adapter(&wgpu::RequestAdapterOptions {
+            power_preference: wgpu::PowerPreference::HighPerformance,
+            ..Default::default()
+        }))
+        .map_err(|e| format!("no GPU for the test: {e}"))?,
+    };
     let info = adapter.get_info();
     trace(&format!("adapter {} {:?}; request_device", info.name, info.backend));
     let (device, queue) = pollster::block_on(adapter.request_device(&wgpu::DeviceDescriptor {
@@ -78,26 +213,9 @@ pub fn open() -> Result<Gpu, String> {
             }
         }));
     }
-    trace("dxgi");
-    let vram = crate::win::adapters().into_iter().filter(|a| !a.software).find(|a| a.name.trim() == info.name.trim()).map(|a| a.dedicated_vram);
+    let vram = list().iter().find(|g| g.name == info.name.trim()).map(|g| g.vram);
     trace("open done");
     Ok(Gpu { device, queue, name: info.name.clone(), backend: format!("{:?}", info.backend), vram, lost })
-}
-
-/// The GPU with the most dedicated video memory (name, bytes), from DXGI: what the
-/// settings page shows before a test opens the device. Read on a thread of its own the
-/// first time (it waits for the graphics lock, which the UI thread must never do);
-/// None until then.
-pub fn main_gpu() -> Option<(String, u64)> {
-    static G: std::sync::OnceLock<Option<(String, u64)>> = std::sync::OnceLock::new();
-    static STARTED: std::sync::Once = std::sync::Once::new();
-    STARTED.call_once(|| {
-        std::thread::spawn(|| {
-            trace("main_gpu");
-            let _ = G.set(crate::win::adapters().into_iter().filter(|a| !a.software).max_by_key(|a| a.dedicated_vram).map(|a| (a.name.trim().to_string(), a.dedicated_vram)));
-        });
-    });
-    G.get().cloned().flatten()
 }
 
 impl Gpu {
@@ -179,4 +297,34 @@ pub enum Bind {
 
 pub fn u32s(bytes: &[u8]) -> Vec<u32> {
     bytes.chunks_exact(4).map(|c| u32::from_le_bytes([c[0], c[1], c[2], c[3]])).collect()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn g(name: &str, vram_gb: u64, integrated: bool) -> TestGpu {
+        TestGpu { name: name.into(), vram: vram_gb << 30, vendor_id: 0, device_id: 0, integrated }
+    }
+
+    #[test]
+    fn default_is_the_biggest_discrete_gpu() {
+        // The 660M laptop: the integrated GPU is listed first and has some memory of its own.
+        let list = [g("AMD Radeon(TM) 660M", 0, true), g("NVIDIA GeForce RTX 4050 Laptop GPU", 6, false)];
+        assert_eq!(pick(&list, None).unwrap().name, "NVIDIA GeForce RTX 4050 Laptop GPU");
+        let two = [g("Small", 4, false), g("Big", 16, false), g("iGPU", 0, true)];
+        assert_eq!(pick(&two, None).unwrap().name, "Big");
+        // Only integrated graphics.
+        assert_eq!(pick(&[g("Intel(R) UHD Graphics", 0, true)], None).unwrap().name, "Intel(R) UHD Graphics");
+        assert!(pick(&[], None).is_none());
+    }
+
+    #[test]
+    fn chosen_by_name_or_part_of_it() {
+        let list = [g("Intel(R) UHD Graphics", 0, true), g("NVIDIA GeForce RTX 3050 Laptop GPU", 4, false)];
+        assert_eq!(pick(&list, Some("Intel(R) UHD Graphics")).unwrap().name, "Intel(R) UHD Graphics");
+        assert_eq!(pick(&list, Some("uhd")).unwrap().name, "Intel(R) UHD Graphics");
+        // A GPU that is gone (a card taken out): the default.
+        assert_eq!(pick(&list, Some("Radeon")).unwrap().name, "NVIDIA GeForce RTX 3050 Laptop GPU");
+    }
 }

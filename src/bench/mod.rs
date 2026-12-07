@@ -300,7 +300,7 @@ pub fn cpu_name() -> String {
     crate::win::reg_string(r"HARDWARE\DESCRIPTION\System\CentralProcessor\0", "ProcessorNameString").map(|s| s.trim().to_string()).unwrap_or_else(|| "CPU".into())
 }
 
-/// `pcinfo --bench cpu|memory|gpu|disk=D ...`: runs benchmarks without a window and prints
+/// `pcinfo --bench cpu|memory|gpu|disk=D|gpu=<name part> ...`: runs benchmarks without a window and prints
 /// the results (they go into the history too).
 pub fn cli(args: &[String]) -> i32 {
     let mut kinds = Vec::new();
@@ -311,6 +311,7 @@ pub fn cli(args: &[String]) -> i32 {
             "mem" | "memory" => kinds.push(Kind::Memory),
             "gpu" => kinds.push(Kind::Gpu),
             "score" | "3d" => kinds.push(Kind::Score),
+            g if g.starts_with("gpu=") => crate::stress::gpu::choose_for_now(&a[4..]),
             d if d.starts_with("disk=") => {
                 kinds.push(Kind::Disk);
                 drive = format!("{}:\\", d[5..].trim_end_matches([':', '\\']).to_uppercase());
@@ -319,7 +320,7 @@ pub fn cli(args: &[String]) -> i32 {
         }
     }
     if kinds.is_empty() {
-        println!("usage: pcinfo --bench [score] [cpu] [memory] [gpu] [disk=D]");
+        println!("usage: pcinfo --bench [score] [cpu] [memory] [gpu] [disk=D] [gpu=<part of a GPU's name>]");
         return 2;
     }
     let p = start(kinds, drive);

@@ -123,6 +123,10 @@ impl BenchUi {
                     ui.end_row();
                 }
             });
+            if self.s.kinds.iter().any(|k| matches!(k, Kind::Gpu | Kind::Score)) {
+                ui.add_space(4.0);
+                super::stress::test_gpu_picker(ui, "bench-gpu");
+            }
         });
     }
 

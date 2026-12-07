@@ -33,6 +33,12 @@ struct Pending {
 
 pub struct TuningUi {
     tuners: Option<Result<Vec<Arc<dyn GpuTuner>>, String>>,
+    /// The GPU shown, as an index into `tuners` (discrete GPUs come first).
+    chosen: usize,
+    /// Its name as the driver gives it, which presets carry.
+    gpu: String,
+    /// More than one GPU can be tuned.
+    several: bool,
     bg: Arc<Mutex<Bg>>,
     presets: Vec<Preset>,
     selected: Option<u64>,
@@ -79,6 +85,9 @@ impl TuningUi {
         }
         TuningUi {
             tuners: None,
+            chosen: 0,
+            gpu: String::new(),
+            several: false,
             bg,
             presets: Vec::new(),
             selected: None,
@@ -98,7 +107,7 @@ impl TuningUi {
         self.state = store::state();
         self.startup_entry = store::startup_entry();
         if self.selected.is_none_or(|id| !self.presets.iter().any(|p| p.id == id)) {
-            self.selected = self.presets.first().map(|p| p.id);
+            self.selected = self.first_preset();
         }
         // A reset by the guard since Windows started that the GUI has not shown yet.
         let boot = crate::win::boot_time().with_timezone(&chrono::Local);
@@ -111,6 +120,12 @@ impl TuningUi {
                 let t = e.when().map(|w| w.format("%H:%M").to_string()).unwrap_or_default();
                 format!("At {t}: {}", e.state.trim_start_matches("Stock (reset by PC Info: ").trim_end_matches(')'))
             });
+    }
+
+    /// The first preset made for the GPU shown. With only one GPU, any preset (one made
+    /// under another name of the same card: a driver update can rename it).
+    fn first_preset(&self) -> Option<u64> {
+        self.presets.iter().find(|p| p.gpu == self.gpu).or_else(|| if self.several { None } else { self.presets.first() }).map(|p| p.id)
     }
 
     fn refresh(&self, ctx: &egui::Context, tuner: &Arc<dyn GpuTuner>) {
@@ -167,7 +182,10 @@ impl TuningUi {
                 return;
             }
         };
-        let tuner = tuners[0].clone();
+        self.chosen = self.chosen.min(tuners.len() - 1);
+        let tuner = tuners[self.chosen].clone();
+        self.gpu = tuner.name().to_string();
+        self.several = tuners.len() > 1;
         if !self.started {
             self.started = true;
             self.reload();
@@ -183,8 +201,23 @@ impl TuningUi {
         }
 
         // Header with Reset to stock: outside the scroll area, so it is always on screen.
+        let mut switch_to = None;
         ui.horizontal(|ui| {
-            ui.heading(format!("GPU tuning · {}", tuner.name()));
+            if self.several {
+                ui.heading("GPU tuning ·");
+                let label = |t: &Arc<dyn GpuTuner>| if t.integrated() { format!("{} (integrated)", t.name()) } else { t.name().to_string() };
+                ui.add_enabled_ui(busy.is_none(), |ui| {
+                    egui::ComboBox::from_id_salt("tuning-gpu").selected_text(RichText::new(label(&tuner)).size(16.0)).show_ui(ui, |ui| {
+                        for (i, t) in tuners.iter().enumerate() {
+                            if ui.selectable_label(i == self.chosen, label(t)).clicked() && i != self.chosen {
+                                switch_to = Some(i);
+                            }
+                        }
+                    });
+                });
+            } else {
+                ui.heading(format!("GPU tuning · {}", tuner.name()));
+            }
             ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                 let b = egui::Button::new(RichText::new("Reset to stock").strong().color(Color32::WHITE)).fill(Color32::from_rgb(160, 48, 40));
                 if ui
@@ -200,6 +233,20 @@ impl TuningUi {
                 }
             });
         });
+        if let Some(i) = switch_to {
+            // Another GPU: forget what the driver said about this one and read the new one.
+            self.chosen = i;
+            self.gpu = tuners[i].name().to_string();
+            {
+                let mut b = self.bg.lock().unwrap();
+                b.caps = None;
+                b.conflicts.clear();
+                b.result = None;
+            }
+            self.selected = self.first_preset();
+            self.refresh(&ctx, &tuners[i]);
+            return;
+        }
         match &caps {
             None => {
                 ui.horizontal(|ui| {
@@ -230,7 +277,7 @@ impl TuningUi {
                 }
             }
             ui.add_space(10.0);
-            live::gpu_metrics(ui, sensors, tuner.name());
+            live::gpu_metrics(ui, sensors, tuner.adapter());
             ui.add_space(6.0);
             egui::CollapsingHeader::new("How PC Info keeps tuning safe").id_salt("tuning-help").show(ui, |ui| {
                 for line in [

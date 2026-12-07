@@ -509,7 +509,16 @@ pub fn warnings(s: &Settings) -> Vec<String> {
 /// A GPU that can be tuned (IGpuTuner in the spec). AMD through ADLX now; NVIDIA (NVAPI)
 /// would be another implementation.
 pub trait GpuTuner: Send + Sync {
+    /// The name the driver gives the GPU: presets and the crash guard find their GPU by it.
     fn name(&self) -> &str;
+    /// The Windows adapter name, which the GPU's sensors are grouped by (usually the same).
+    fn adapter(&self) -> &str {
+        self.name()
+    }
+    /// Built into the processor.
+    fn integrated(&self) -> bool {
+        false
+    }
     /// Current values and the driver's ranges, read fresh each time.
     fn caps(&self) -> Result<Caps, String>;
     /// Applies `s` starting from factory settings. `s` must already be clamped to [`Self::caps`];
@@ -518,11 +527,14 @@ pub trait GpuTuner: Send + Sync {
     fn reset(&self) -> Result<(), String>;
 }
 
-/// Tunable GPUs in this PC, from each GPU's provider; Err says why there is none.
+/// Tunable GPUs in this PC, from each GPU's provider, discrete ones first (the one worth
+/// tuning, the Tuning tab's default); Err says why there is none.
 pub fn tuners() -> Result<Vec<Arc<dyn GpuTuner>>, String> {
     let mut list = Vec::new();
     let mut why = Vec::new();
-    for p in crate::providers::gpu::all() {
+    let mut providers = crate::providers::gpu::all();
+    providers.sort_by_key(|p| p.gpu().integrated);
+    for p in providers {
         match p.tuner() {
             Ok(t) => list.push(t),
             Err(e) => why.push(format!("{}: {e}", p.gpu().name.trim())),

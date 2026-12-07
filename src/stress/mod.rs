@@ -106,14 +106,15 @@ pub struct LimitKind {
     pub max: f64,
     pub step: f64,
     pub value: fn(&mut Limits) -> &mut f64,
-    /// The watched value now (the highest, with several GPUs).
+    /// The watched value now (of the GPU the tests run on, with several GPUs).
     pub sensor: fn(&[Sensor]) -> Option<f64>,
     /// Shown when the sensor is missing.
     pub missing: &'static str,
 }
 
+/// A sensor of the GPU the tests run on (see [`gpu::sensor_max`]).
 fn gpu_max(snap: &[Sensor], suffix: &str) -> Option<f64> {
-    snap.iter().filter(|s| s.id.starts_with("gpu.") && s.id.ends_with(suffix)).map(|s| s.value).reduce(f64::max)
+    gpu::sensor_max(snap, suffix)
 }
 
 const NEEDS_PAWNIO: &str = "not available: needs PawnIO and running as administrator";
@@ -532,8 +533,8 @@ mod tests {
 }
 
 /// `pcinfo --stress <cpu|cpuram> <seconds> [isa=avx512] [mode=extreme] [load=variable]
-/// [threads=N|cycle] [data=medium|large]`: runs a test without a window and prints what
-/// happened. Exit code 0 = passed, 1 = errors or a limit, 2 = bad arguments.
+/// [threads=N|cycle] [data=medium|large] [gpu=<part of a GPU's name>]`: runs a test without
+/// a window and prints what happened. Exit code 0 = passed, 1 = errors or a limit, 2 = bad arguments.
 pub fn cli(args: &[String]) -> i32 {
     use cpu::{CpuSettings, DataSet, Isa, Load, Mode, Threads};
     let test = args.first().map(|s| s.to_lowercase()).unwrap_or_default();
@@ -547,6 +548,10 @@ pub fn cli(args: &[String]) -> i32 {
         .filter(|kv| {
             if *kv == "save" {
                 CLI_SAVE.store(true, Ordering::Relaxed);
+                return false;
+            }
+            if let Some(g) = kv.strip_prefix("gpu=") {
+                gpu::choose_for_now(g);
                 return false;
             }
             let Some((k, v)) = kv.strip_prefix("lim_").and_then(|r| r.split_once('=')) else { return true };
@@ -774,8 +779,13 @@ fn print_report(run: &Run, sensors: &Shared) -> i32 {
     if let Some(p) = max("cpu.power") {
         println!("CPU power max: {p:.0} W");
     }
-    for x in snap.iter().filter(|x| x.id.starts_with("gpu.") && (x.id.ends_with(".temp") || x.id.ends_with(".hotspot") || x.id.ends_with(".power") || x.id.ends_with(".tbp") || x.id.ends_with(".vram"))) {
-        println!("{} max: {}", x.name, x.unit.format(x.max));
+    if let Some(g) = gpu::test_gpu().filter(|_| gpu::gpus().len() > 1) {
+        println!("GPU sensors and GPU tests: {}", g.name);
+    }
+    for suffix in [".temp", ".hotspot", ".power", ".tbp", ".vram"] {
+        for x in gpu::test_sensors(&snap, suffix) {
+            println!("{} max: {}", x.name, x.unit.format(x.max));
+        }
     }
     for e in run.errors().iter().take(20) {
         println!("ERROR {:.1} s {}: {}", e.secs, e.source, e.detail);

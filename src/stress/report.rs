@@ -59,8 +59,9 @@ fn by_id(snap: &[Sensor], id: &str) -> Option<f64> {
     snap.iter().find(|s| s.id == id).map(|s| s.value)
 }
 
+/// A sensor of the GPU the tests run on.
 fn gpu(snap: &[Sensor], suffix: &str) -> Option<f64> {
-    snap.iter().filter(|s| s.id.starts_with("gpu.") && s.id.ends_with(suffix)).map(|s| s.value).reduce(f64::max)
+    super::gpu::sensor_max(snap, suffix)
 }
 
 const SERIES: [Series; 11] = [
@@ -93,8 +94,8 @@ pub fn watch(run: Arc<Run>, sensors: Shared, meta: Meta) -> Arc<Mutex<Option<Run
 pub fn record(run: &Run, sensors: &Shared, meta: &Meta) -> RunRecord {
     let started = chrono::Local::now() - chrono::Duration::milliseconds((run.secs() * 1000.0) as i64);
     let preset_at_start = crate::tuning::store::state();
-    // Looks the GPU up on a thread of its own: known by the time the report is written.
-    let _ = super::gpu::main_gpu();
+    // Reads the GPU list on a thread of its own: known by the time the report is written.
+    let _ = super::gpu::gpus();
     let mut data: Vec<Vec<[f64; 2]>> = vec![Vec::new(); SERIES.len()];
     let mut step = 1.0f64;
     let mut next = 0.0f64;
@@ -142,6 +143,7 @@ pub fn record(run: &Run, sensors: &Shared, meta: &Meta) -> RunRecord {
         && let Some(st) = &preset_at_start
         && !st.confirmed
         && crate::tuning::store::state().as_ref() == Some(st)
+        && tested_gpu_is(&st.gpu)
     {
         match crate::tuning::store::confirm() {
             Ok(()) => rec.notes.push(format!("GPU preset \"{}\" marked stable after this run", st.preset)),
@@ -158,6 +160,13 @@ pub fn record(run: &Run, sensors: &Shared, meta: &Meta) -> RunRecord {
     }
     add_to_history(&rec);
     rec
+}
+
+/// The tests ran on the GPU named `gpu` (a preset's GPU, as its driver names it): the
+/// only GPU, or the chosen one with that name. A clean run on another GPU says nothing about
+/// the preset.
+fn tested_gpu_is(gpu: &str) -> bool {
+    super::gpu::gpus().len() <= 1 || super::gpu::test_gpu().is_some_and(|g| g.name.eq_ignore_ascii_case(gpu.trim()))
 }
 
 /// Where the HTML reports go: `Documents\PC Info reports`.
@@ -238,7 +247,7 @@ fn svg(name: &str, unit: Unit, d: &[[f64; 2]], secs: f64) -> String {
 fn html(run: &Run, rec: &RunRecord, data: &[Vec<[f64; 2]>]) -> String {
     let host = std::env::var("COMPUTERNAME").unwrap_or_default();
     let cpu = crate::win::reg_string(r"HARDWARE\DESCRIPTION\System\CentralProcessor\0", "ProcessorNameString").map(|s| s.trim().to_string()).unwrap_or_default();
-    let gpu = super::gpu::main_gpu().map(|g| g.0).unwrap_or_default();
+    let gpu = super::gpu::test_gpu().map(|g| g.name).unwrap_or_default();
     let color = match rec.outcome.as_str() {
         "Passed" => "#3c9a5f",
         "Failed" => "#c04040",

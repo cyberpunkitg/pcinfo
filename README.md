@@ -11,6 +11,7 @@ cargo run --release -- --tab sensors --page gpu  # sensors page: cpu, mem, disk,
 cargo run --release -- --stress cpu 60      # a stress test without a window (see `--stress` alone for the list)
 cargo run --release -- --stress 3d 600 save # ... and write its HTML report and history entry
 cargo run --release -- --bench cpu memory gpu disk=C  # benchmarks without a window
+cargo run --release -- --bench score gpu=uhd          # ... on the GPU whose name contains "uhd" (also for --stress)
 ```
 
 `pcinfo --startup` is what the Windows startup entry runs (added only while a GPU preset waits for
@@ -75,6 +76,12 @@ sleeps while nothing uses it and NVML would wake it, so on a laptop PC Info asks
 the GPU awake and busy (its power state and Task Manager's load counters, which do not wake it); otherwise the
 NVIDIA sensors pause. `pcinfo --hwtest nv.txt` (no administrator rights needed for this part, about 45 s) writes
 every NVML read and whether the GPU falls asleep again with and without questions.
+
+**Several GPUs** (a laptop with integrated and discrete graphics, or two cards): the GPU tests, the 3D score and the
+GPU benchmark run on the discrete GPU with the most video memory, or on the one chosen on the Stress or Benchmarks tab
+(one choice for both, kept in `%LOCALAPPDATA%\pcinfo\test-gpu.txt`). GPU limits, live values, charts and reports
+use only that GPU's sensors, and a clean run marks a tuning preset stable only if it ran on the preset's GPU. The
+GPU Tuning tab lists the tunable GPUs, discrete first, each with its own presets.
 
 Diagnostics: `PCINFO_GPU_BACKEND=dx12|vulkan` picks the API of the GPU tests, `PCINFO_GPU_TRACE=<file>` logs the
 steps of opening the GPU, `PCINFO_STRESS_FAULT=<logical processor>|vram|3d` injects an error to check that a test catches it.
