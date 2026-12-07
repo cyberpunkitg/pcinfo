@@ -39,6 +39,63 @@ pub trait GpuProvider: Send + Sync {
     fn resizable_bar(&self) -> Option<VendorBar> {
         None
     }
+
+    /// What the vendor's driver reports about the displays this GPU drives.
+    fn displays(&self) -> Vec<DriverDisplay> {
+        Vec::new()
+    }
+}
+
+/// What a GPU vendor's driver reports about one display it drives. All optional: each
+/// vendor fills what its library knows.
+#[derive(Clone, Default)]
+pub struct DriverDisplay {
+    /// The monitor's name as Windows shows it (the two are matched by it).
+    pub name: String,
+    /// "AMD", for labels such as "Pixel format (AMD driver)".
+    pub vendor: &'static str,
+    pub vrr: Option<Vrr>,
+    /// The panel's native resolution.
+    pub native: Option<(u32, u32)>,
+    pub dp_link: Option<DpLink>,
+    /// HDCP: (supported, on).
+    pub hdcp: Option<(bool, bool)>,
+    pub pixel_format: Option<PixelFormat>,
+    /// The driver's color depth setting, bits per channel.
+    pub color_depth: Option<u32>,
+    /// Driver switches ("GPU scaling", "Virtual Super Resolution") and whether they are on.
+    pub switches: Vec<(&'static str, bool)>,
+}
+
+/// Variable refresh rate in the vendor's words.
+#[derive(Clone)]
+pub struct Vrr {
+    /// "FreeSync", "G-SYNC".
+    pub name: &'static str,
+    pub supported: bool,
+    pub enabled: bool,
+    /// Where to turn it on ("AMD Software → Display → AMD FreeSync.").
+    pub how_to_enable: &'static str,
+}
+
+/// The DisplayPort link as the driver set it up.
+#[derive(Clone)]
+pub struct DpLink {
+    /// "HBR3", "UHBR20".
+    pub name: &'static str,
+    pub gbps_per_lane: f64,
+    pub lanes: u32,
+    /// Lanes the port has, if the driver says.
+    pub lanes_total: Option<u32>,
+}
+
+#[derive(Clone)]
+pub struct PixelFormat {
+    pub name: &'static str,
+    /// RGB limited range (16–235): grey blacks on a PC monitor.
+    pub limited_rgb: bool,
+    /// How to switch to full range.
+    pub fix: &'static str,
 }
 
 /// What a vendor library tells about a GPU beyond Windows, for the GPU tab. Every field is

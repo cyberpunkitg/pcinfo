@@ -3,7 +3,6 @@
 
 use super::wmi_util as w;
 use super::{d3d, displays_win, pci};
-use crate::adlx;
 use crate::model::{Level, Section, fmt_bytes};
 use crate::win;
 
@@ -149,7 +148,7 @@ pub fn collect() -> Vec<Section> {
 
         // Displays
         let mut ds = Section::new("Displays");
-        let adlx_disp = adlx::displays();
+        let drivers = p.displays();
         for wd in wins.iter().filter(|d| d.adapter.LowPart == a.luid.LowPart && d.adapter.HighPart == a.luid.HighPart) {
             let mut d = Section::new(if wd.name.is_empty() { "Display".to_string() } else { wd.name.clone() });
             d.kv("Connection", wd.connection);
@@ -165,21 +164,19 @@ pub fn collect() -> Vec<Section> {
             if wd.bits_per_channel > 0 {
                 d.kv("Color depth", format!("{} bits per channel", wd.bits_per_channel));
             }
-            // FreeSync from ADLX, matched by monitor name.
-            let sec = adlx_disp.iter().find(|(_, k, v)| k == "name" && v == &wd.name).map(|(s, _, _)| s.clone());
-            if let Some(sec) = sec {
-                let fs_sup = adlx::get(&adlx_disp, &sec, "freesync_supported");
-                let fs_on = adlx::get(&adlx_disp, &sec, "freesync_enabled");
-                d.kv(
-                    "FreeSync",
-                    match (fs_sup, fs_on) {
-                        (Some("1"), Some("1")) => "On",
-                        (Some("1"), _) => "Supported, off",
-                        (Some(_), _) => "Not supported",
-                        _ => "Unknown",
-                    },
-                );
-                d.kv_opt("Native resolution", adlx::get(&adlx_disp, &sec, "native").map(|r| r.replace('x', " × ")));
+            // Variable refresh and native resolution from the vendor's driver, matched by name.
+            if let Some(x) = drivers.iter().find(|x| x.name == wd.name) {
+                if let Some(v) = &x.vrr {
+                    d.kv(
+                        v.name,
+                        match (v.supported, v.enabled) {
+                            (true, true) => "On",
+                            (true, false) => "Supported, off",
+                            _ => "Not supported",
+                        },
+                    );
+                }
+                d.kv_opt("Native resolution", x.native.map(|(w, h)| format!("{w} × {h}")));
             }
             ds.child(d);
         }

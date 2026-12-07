@@ -1,12 +1,14 @@
 //! Display tab: one section per active monitor, merged from Windows (QueryDisplayConfig,
-//! DXGI, per-monitor DPI), the monitor's EDID and the AMD driver (ADLX: real DisplayPort
-//! link, pixel format, FreeSync). DDC/CI controls are drawn by the UI on top of this.
+//! DXGI, per-monitor DPI), the monitor's EDID and the GPU vendor's driver (each GPU's
+//! provider; AMD: real DisplayPort link, pixel format, FreeSync). DDC/CI controls are drawn
+//! by the UI on top of this.
 
 use super::displays_win::{self, WinDisplay};
 use super::edid::{self, Edid};
-use crate::adlx::{self, Kv};
+use crate::providers::gpu::DriverDisplay;
 use crate::model::{Level, Section};
 use std::collections::HashMap;
+use windows::Win32::Foundation::LUID;
 use windows::Win32::Foundation::{LPARAM, RECT};
 use windows::Win32::Graphics::Dxgi::*;
 use windows::Win32::Graphics::Gdi::*;
@@ -112,34 +114,6 @@ fn encoding_name(e: i32) -> &'static str {
     }
 }
 
-fn pixel_format(v: &str) -> Option<&'static str> {
-    Some(match v {
-        "1" => "RGB 4:4:4 full range (PC)",
-        "2" => "YCbCr 4:4:4",
-        "3" => "YCbCr 4:2:2",
-        "4" => "RGB 4:4:4 limited range (studio)",
-        "5" => "YCbCr 4:2:0",
-        _ => return None,
-    })
-}
-
-/// ADLX DP link rate → (name, Gbit/s per lane).
-fn dp_rate(v: &str) -> Option<(&'static str, f64)> {
-    Some(match v {
-        "1" => ("RBR", 1.62),
-        "2" => ("2.16 Gbit/s", 2.16),
-        "3" => ("2.43 Gbit/s", 2.43),
-        "4" => ("HBR", 2.7),
-        "5" => ("4.32 Gbit/s", 4.32),
-        "6" => ("HBR2", 5.4),
-        "7" => ("HBR3", 8.1),
-        "8" => ("UHBR10", 10.0),
-        "9" => ("UHBR13.5", 13.5),
-        "10" => ("UHBR20", 20.0),
-        _ => return None,
-    })
-}
-
 fn dp_version(gbps: f64) -> &'static str {
     match gbps {
         g if g >= 10.0 => "DisplayPort 2.1",
@@ -163,20 +137,15 @@ fn bits_per_pixel(bpc: u32, encoding: i32) -> f64 {
     }
 }
 
-/// What the AMD driver reports for one display (ADLX keys → values).
-type Drv = HashMap<String, String>;
-
-fn drv<'a>(m: &'a Drv, key: &str) -> Option<&'a str> {
-    m.get(key).map(String::as_str)
-}
-
-/// The ADLX values for this monitor, matched by name (each ADLX display used once).
-fn adlx_for(adl: &Kv, name: &str, used: &mut Vec<String>) -> Drv {
-    let Some(sec) = adl.iter().find(|(s, k, v)| k == "name" && v == name && !used.contains(s)).map(|(s, _, _)| s.clone()) else {
-        return Drv::new();
-    };
-    used.push(sec.clone());
-    adl.iter().filter(|(s, _, _)| *s == sec).map(|(_, k, v)| (k.clone(), v.clone())).collect()
+/// The driver's facts for a Windows display: the same name on the same GPU, else the same
+/// name on any GPU; each entry is used once (two identical monitors).
+fn driver_for<'a>(drivers: &'a [(LUID, DriverDisplay)], d: &WinDisplay, used: &mut [bool]) -> Option<&'a DriverDisplay> {
+    let same_gpu = |l: &LUID| l.LowPart == d.adapter.LowPart && l.HighPart == d.adapter.HighPart;
+    let i = (0..drivers.len())
+        .find(|&i| !used[i] && same_gpu(&drivers[i].0) && drivers[i].1.name == d.name)
+        .or_else(|| (0..drivers.len()).find(|&i| !used[i] && drivers[i].1.name == d.name))?;
+    used[i] = true;
+    Some(&drivers[i].1)
 }
 
 pub fn collect() -> Vec<Section> {
@@ -189,18 +158,24 @@ pub fn collect() -> Vec<Section> {
     let adapters = crate::win::adapters();
     let mons = monitors();
     let outs = dxgi_outputs();
-    let adl = adlx::displays();
+    let drivers: Vec<(LUID, DriverDisplay)> = crate::providers::gpu::all()
+        .iter()
+        .flat_map(|p| {
+            let luid = p.gpu().luid;
+            p.displays().into_iter().map(move |x| (luid, x))
+        })
+        .collect();
     let vrr_setting = windows_vrr();
-    let mut used = Vec::new();
+    let mut used = vec![false; drivers.len()];
     let mut list: Vec<&WinDisplay> = wins.iter().collect();
     // Primary first, then left to right.
     list.sort_by_key(|d| (!mons.get(&d.gdi).is_some_and(|m| m.primary), d.position.0, d.position.1));
     list.into_iter()
         .map(|d| {
             let e = displays_win::edid(&d.device_path).and_then(|raw| edid::parse(&raw).map(|e| (e, raw)));
-            let a = adlx_for(&adl, &d.name, &mut used);
+            let a = driver_for(&drivers, d, &mut used);
             let adapter = adapters.iter().find(|x| x.luid.LowPart == d.adapter.LowPart && x.luid.HighPart == d.adapter.HighPart).map(|x| x.name.as_str());
-            monitor_section(d, e.as_ref(), &a, adapter, mons.get(&d.gdi), outs.get(&d.gdi), vrr_setting)
+            monitor_section(d, e.as_ref(), a, adapter, mons.get(&d.gdi), outs.get(&d.gdi), vrr_setting)
         })
         .collect()
 }
@@ -208,7 +183,7 @@ pub fn collect() -> Vec<Section> {
 fn monitor_section(
     d: &WinDisplay,
     e: Option<&(Edid, Vec<u8>)>,
-    a: &Drv,
+    a: Option<&DriverDisplay>,
     adapter: Option<&str>,
     mon: Option<&Monitor>,
     out: Option<&Output>,
@@ -259,17 +234,17 @@ fn monitor_section(
     };
 
     let bpc = if d.bits_per_channel > 0 { d.bits_per_channel } else { out.map_or(0, |o| o.bits) };
-    let pf = drv(a, "pixel_format");
+    let limited = a.and_then(|x| x.pixel_format.as_ref()).filter(|p| p.limited_rgb);
     let mut color = if bpc > 0 { format!("{bpc}-bit {}", encoding_name(d.encoding)) } else { encoding_name(d.encoding).to_string() };
-    if pf == Some("4") {
+    if limited.is_some() {
         color.push_str(", limited range");
     }
-    if pf == Some("4") && d.connection != "HDMI" {
+    if let Some(p) = limited.filter(|_| d.connection != "HDMI") {
         s.kv_level(
             "Color",
             color,
             Level::Warn,
-            Some("Limited RGB range on a PC monitor turns blacks grey and whites dull. AMD Software → Display → Pixel Format → RGB 4:4:4 Full RGB.".into()),
+            Some(format!("Limited RGB range on a PC monitor turns blacks grey and whites dull. {}", p.fix)),
         );
     } else {
         s.kv("Color", color);
@@ -284,15 +259,14 @@ fn monitor_section(
     );
 
     // VRR summary.
-    let (range, range_src) = vrr_range(edid, drv(a, "freesync_supported") == Some("1"));
-    let fs = match (drv(a, "freesync_supported"), drv(a, "freesync_enabled")) {
-        (Some("1"), Some("1")) => Some("FreeSync on"),
-        (Some("1"), _) => Some("FreeSync supported, off"),
-        (Some(_), _) => Some("FreeSync not supported"),
-        _ => None,
-    };
+    let drv_vrr = a.and_then(|x| x.vrr.as_ref());
+    let (range, range_src) = vrr_range(edid, drv_vrr.is_some_and(|v| v.supported));
     let mut vrr = Vec::new();
-    vrr.extend(fs.map(String::from));
+    vrr.extend(drv_vrr.map(|v| match (v.supported, v.enabled) {
+        (true, true) => format!("{} on", v.name),
+        (true, false) => format!("{} supported, off", v.name),
+        _ => format!("{} not supported", v.name),
+    }));
     if let Some((lo, hi)) = range {
         vrr.push(format!("{lo}–{hi} Hz"));
         if hi >= lo * 2 {
@@ -300,8 +274,9 @@ fn monitor_section(
         }
     }
     if !vrr.is_empty() {
-        let level = if fs == Some("FreeSync supported, off") { Level::Warn } else { Level::Normal };
-        let hint = (level == Level::Warn).then(|| "The monitor can do FreeSync but it is off. AMD Software → Display → AMD FreeSync.".to_string());
+        let off = drv_vrr.filter(|v| v.supported && !v.enabled);
+        let level = if off.is_some() { Level::Warn } else { Level::Normal };
+        let hint = off.map(|v| format!("The monitor can do {} but it is off. {}", v.name, v.how_to_enable));
         s.kv_level("Variable refresh rate", vrr.join(" · "), level, hint);
     }
     if let Some(sc) = mon.and_then(|m| m.scale) {
@@ -352,19 +327,19 @@ fn vrr_range(edid: Option<&Edid>, freesync: bool) -> (Option<(u32, u32)>, &'stat
 }
 
 /// The Connection section and a one-line link summary for the top of the monitor.
-fn connection(d: &WinDisplay, edid: Option<&Edid>, a: &Drv, bpc: u32) -> (Section, Option<(String, Level, Option<String>)>) {
+fn connection(d: &WinDisplay, edid: Option<&Edid>, a: Option<&DriverDisplay>, bpc: u32) -> (Section, Option<(String, Level, Option<String>)>) {
     let mut s = Section::new("Connection");
     let mut summary = None;
     s.kv("Connector (Windows)", d.connection);
     let need = d.signal.as_ref().filter(|x| x.pixel_rate > 0).map(|x| x.pixel_rate as f64 * bits_per_pixel(bpc, d.encoding) / 1e9);
     let mode = d.signal.as_ref().map(|x| format!("{} × {} at {}, {}-bit {}", x.active.0, x.active.1, hz(x.v_hz), bpc.max(8), encoding_name(d.encoding)));
 
-    if let (Some((name, per_lane)), Some(lanes)) = (drv(a, "dp_link_rate").and_then(dp_rate), drv(a, "dp_lanes").and_then(|v| v.parse::<u32>().ok())) {
-        let total: Option<u32> = drv(a, "dp_lanes_total").and_then(|v| v.parse().ok());
+    if let Some((vendor, link)) = a.and_then(|x| Some((x.vendor, x.dp_link.as_ref()?))) {
+        let (name, per_lane, lanes, total) = (link.name, link.gbps_per_lane, link.lanes, link.lanes_total);
         let raw = per_lane * lanes as f64;
         // 8b/10b coding up to HBR3, 128b/132b for UHBR.
         let usable = raw * if per_lane >= 10.0 { 128.0 / 132.0 } else { 0.8 };
-        s.kv("Link (from the AMD driver)", format!("{name} × {lanes} lanes, {per_lane} Gbit/s per lane"));
+        s.kv(format!("Link (from the {vendor} driver)"), format!("{name} × {lanes} lanes, {per_lane} Gbit/s per lane"));
         s.kv_level(
             "Link speed class",
             dp_version(per_lane),
@@ -442,37 +417,30 @@ fn connection(d: &WinDisplay, edid: Option<&Edid>, a: &Drv, bpc: u32) -> (Sectio
             };
             s.kv("The display accepts", sink);
         }
-    } else if d.connection.starts_with("DisplayPort") {
-        s.note("The AMD driver did not report the DisplayPort link for this output.");
+    } else if d.connection.starts_with("DisplayPort")
+        && let Some(x) = a
+    {
+        s.note(format!("The {} driver did not report the DisplayPort link for this output.", x.vendor));
     }
-    match (drv(a, "hdcp_supported"), drv(a, "hdcp_enabled")) {
-        (Some("1"), Some("1")) => s.kv("HDCP", "On"),
-        (Some("1"), _) => s.kv("HDCP", "Supported, off"),
-        (Some(_), _) => s.kv("HDCP", "Not supported"),
-        _ => &mut s,
+    match a.and_then(|x| x.hdcp) {
+        Some((true, true)) => s.kv("HDCP", "On"),
+        Some((true, false)) => s.kv("HDCP", "Supported, off"),
+        Some((false, _)) => s.kv("HDCP", "Not supported"),
+        None => &mut s,
     };
     (s, summary)
 }
 
-fn color_hdr(d: &WinDisplay, edid: Option<&Edid>, a: &Drv, out: Option<&Output>, bpc: u32) -> Section {
+fn color_hdr(d: &WinDisplay, edid: Option<&Edid>, a: Option<&DriverDisplay>, out: Option<&Output>, bpc: u32) -> Section {
     let mut s = Section::new("Color & HDR");
     if bpc > 0 {
         s.kv("Bits per channel (signal)", format!("{bpc}"));
     }
     s.kv("Encoding", encoding_name(d.encoding));
-    s.kv_opt("Pixel format (AMD driver)", drv(a, "pixel_format").and_then(pixel_format));
-    s.kv_opt(
-        "Color depth setting (AMD driver)",
-        drv(a, "color_depth").and_then(|v| match v {
-            "1" => Some("6 bit"),
-            "2" => Some("8 bit"),
-            "3" => Some("10 bit"),
-            "4" => Some("12 bit"),
-            "5" => Some("14 bit"),
-            "6" => Some("16 bit"),
-            _ => None,
-        }),
-    );
+    if let Some(x) = a {
+        s.kv_opt(format!("Pixel format ({} driver)", x.vendor), x.pixel_format.as_ref().map(|p| p.name));
+        s.kv_opt(format!("Color depth setting ({} driver)", x.vendor), x.color_depth.map(|b| format!("{b} bit")));
+    }
     if let Some(b) = edid.and_then(|x| x.bit_depth) {
         s.kv("Panel input depth (EDID)", format!("{b} bits per channel"));
     }
@@ -560,14 +528,16 @@ fn color_hdr(d: &WinDisplay, edid: Option<&Edid>, a: &Drv, out: Option<&Output>,
     s
 }
 
-fn vrr_section(edid: Option<&Edid>, a: &Drv, range: Option<(u32, u32)>, src: &str, setting: Option<bool>) -> Section {
+fn vrr_section(edid: Option<&Edid>, a: Option<&DriverDisplay>, range: Option<(u32, u32)>, src: &str, setting: Option<bool>) -> Section {
     let mut s = Section::new("Variable refresh rate");
-    match (drv(a, "freesync_supported"), drv(a, "freesync_enabled")) {
-        (Some("1"), Some("1")) => s.kv_level("AMD FreeSync", "On", Level::Good, None),
-        (Some("1"), _) => s.kv_level("AMD FreeSync", "Supported, off", Level::Warn, Some("AMD Software → Display → AMD FreeSync.".into())),
-        (Some(_), _) => s.kv("AMD FreeSync", "Not supported by this display or connection"),
-        _ => &mut s,
-    };
+    if let Some((vendor, v)) = a.and_then(|x| Some((x.vendor, x.vrr.as_ref()?))) {
+        let label = format!("{vendor} {}", v.name);
+        match (v.supported, v.enabled) {
+            (true, true) => s.kv_level(label, "On", Level::Good, None),
+            (true, false) => s.kv_level(label, "Supported, off", Level::Warn, Some(v.how_to_enable.into())),
+            _ => s.kv(label, "Not supported by this display or connection"),
+        };
+    }
     if let Some((lo, hi)) = range {
         s.kv_level("Range", format!("{lo}–{hi} Hz"), Level::Normal, Some(format!("From the {src}.")));
         if hi >= lo * 2 {
@@ -605,7 +575,7 @@ fn vrr_section(edid: Option<&Edid>, a: &Drv, range: Option<(u32, u32)>, src: &st
     s
 }
 
-fn mode_details(d: &WinDisplay, a: &Drv) -> Section {
+fn mode_details(d: &WinDisplay, a: Option<&DriverDisplay>) -> Section {
     let mut s = Section::new("Mode details");
     s.collapsed = true;
     if d.desktop.0 > 0 {
@@ -621,10 +591,11 @@ fn mode_details(d: &WinDisplay, a: &Drv) -> Section {
     if d.rotation != 0 {
         s.kv("Rotation", format!("{}°", d.rotation));
     }
-    let flag = |k: &str| drv(a, k).map(|v| if v == "1" { "On" } else { "Off" });
-    s.kv_opt("AMD GPU scaling", flag("gpu_scaling"));
-    s.kv_opt("AMD integer scaling", flag("integer_scaling"));
-    s.kv_opt("AMD Virtual Super Resolution", flag("vsr"));
+    if let Some(x) = a {
+        for (name, on) in &x.switches {
+            s.kv(format!("{} {name}", x.vendor), if *on { "On" } else { "Off" });
+        }
+    }
     s
 }
 

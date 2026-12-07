@@ -1,7 +1,7 @@
 //! AMD graphics through ADLX ([`crate::adlx`], AMD's driver library): sensors, the GPU
 //! tab's details, the real PCIe link, Smart Access Memory and the driver's tuning ranges.
 
-use super::gpu::{GpuInfo, GpuProvider, VendorBar};
+use super::gpu::{DpLink, DriverDisplay, GpuInfo, GpuProvider, PixelFormat, VendorBar, Vrr};
 use crate::adlx::{self, Kv};
 use crate::hw;
 use crate::model::{Level, Section};
@@ -85,6 +85,81 @@ impl GpuProvider for AmdGpu {
         let supported = adlx::get(&caps, "sam", "supported")? == "1";
         Some(VendorBar { name: "AMD SAM", supported, enabled: supported && adlx::get(&caps, "sam", "enabled") == Some("1") })
     }
+
+    fn displays(&self) -> Vec<DriverDisplay> {
+        let Ok((_, info)) = &self.adlx else { return Vec::new() };
+        let gpu_name = adlx::get(info, "", "name");
+        let all = adlx::displays();
+        // ADLX lists every AMD display, one numbered section each, with the GPU it hangs on.
+        let mut secs: Vec<&str> = Vec::new();
+        for (s, _, _) in &all {
+            if !secs.contains(&s.as_str()) {
+                secs.push(s);
+            }
+        }
+        secs.into_iter()
+            .filter(|sec| adlx::get(&all, sec, "gpu").is_none_or(|g| Some(g) == gpu_name))
+            .map(|sec| {
+                let g = |k: &str| adlx::get(&all, sec, k);
+                let flag = |k: &str| g(k).map(|v| v == "1");
+                DriverDisplay {
+                    name: g("name").unwrap_or_default().to_string(),
+                    vendor: "AMD",
+                    vrr: flag("freesync_supported").map(|supported| Vrr {
+                        name: "FreeSync",
+                        supported,
+                        enabled: supported && flag("freesync_enabled") == Some(true),
+                        how_to_enable: "AMD Software → Display → AMD FreeSync.",
+                    }),
+                    native: g("native").and_then(|r| {
+                        let (w, h) = r.split_once('x')?;
+                        Some((w.parse().ok()?, h.parse().ok()?))
+                    }),
+                    dp_link: g("dp_link_rate").and_then(dp_rate).and_then(|(name, gbps_per_lane)| {
+                        Some(DpLink { name, gbps_per_lane, lanes: g("dp_lanes")?.parse().ok()?, lanes_total: g("dp_lanes_total").and_then(|v| v.parse().ok()) })
+                    }),
+                    hdcp: flag("hdcp_supported").map(|s| (s, s && flag("hdcp_enabled") == Some(true))),
+                    pixel_format: g("pixel_format").and_then(|v| {
+                        Some(PixelFormat { name: pixel_format(v)?, limited_rgb: v == "4", fix: "AMD Software → Display → Pixel Format → RGB 4:4:4 Full RGB." })
+                    }),
+                    color_depth: g("color_depth").and_then(|v| v.parse::<u32>().ok()).filter(|v| (1..=6).contains(v)).map(|v| [6, 8, 10, 12, 14, 16][v as usize - 1]),
+                    switches: [("GPU scaling", "gpu_scaling"), ("integer scaling", "integer_scaling"), ("Virtual Super Resolution", "vsr")]
+                        .into_iter()
+                        .filter_map(|(name, key)| Some((name, flag(key)?)))
+                        .collect(),
+                }
+            })
+            .collect()
+    }
+}
+
+/// ADLX's pixel format value → name.
+fn pixel_format(v: &str) -> Option<&'static str> {
+    Some(match v {
+        "1" => "RGB 4:4:4 full range (PC)",
+        "2" => "YCbCr 4:4:4",
+        "3" => "YCbCr 4:2:2",
+        "4" => "RGB 4:4:4 limited range (studio)",
+        "5" => "YCbCr 4:2:0",
+        _ => return None,
+    })
+}
+
+/// ADLX's DisplayPort link rate value → (name, Gbit/s per lane).
+fn dp_rate(v: &str) -> Option<(&'static str, f64)> {
+    Some(match v {
+        "1" => ("RBR", 1.62),
+        "2" => ("2.16 Gbit/s", 2.16),
+        "3" => ("2.43 Gbit/s", 2.43),
+        "4" => ("HBR", 2.7),
+        "5" => ("4.32 Gbit/s", 4.32),
+        "6" => ("HBR2", 5.4),
+        "7" => ("HBR3", 8.1),
+        "8" => ("UHBR10", 10.0),
+        "9" => ("UHBR13.5", 13.5),
+        "10" => ("UHBR20", 20.0),
+        _ => return None,
+    })
 }
 
 /// What the driver lets you tune, its limits and the current values. Read-only.
