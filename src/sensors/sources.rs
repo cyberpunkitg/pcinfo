@@ -396,18 +396,18 @@ impl Source for AdlxSource {
                     out.push(r(format!("gpu.{g}.{key}"), g, label, unit, v));
                 }
             };
-            put("adlx.temp", "Temperature (edge)", Unit::Celsius, m.temp_c);
-            put("adlx.hotspot", "Hotspot (junction)", Unit::Celsius, m.hotspot_c);
-            put("adlx.memtemp", "Memory temperature", Unit::Celsius, m.mem_temp_c);
-            put("adlx.intake", "Intake temperature", Unit::Celsius, m.intake_c);
-            put("adlx.power", "GPU power (chip)", Unit::Watt, m.power_w);
-            put("adlx.tbp", "Board power (total)", Unit::Watt, m.board_power_w);
-            put("adlx.clock", "Core clock", Unit::MHz, m.clock_mhz);
-            put("adlx.memclock", "Memory clock", Unit::MHz, m.vram_clock_mhz);
-            put("adlx.voltage", "Core voltage", Unit::Millivolt, m.voltage_mv);
-            put("adlx.fan", "Fan speed", Unit::Rpm, m.fan_rpm);
-            put("adlx.fanduty", "Fan duty", Unit::Percent, m.fan_duty);
-            put("adlx.usage", "GPU usage (driver)", Unit::Percent, m.usage);
+            put("temp", "Temperature (edge)", Unit::Celsius, m.temp_c);
+            put("hotspot", "Hotspot (junction)", Unit::Celsius, m.hotspot_c);
+            put("memtemp", "Memory temperature", Unit::Celsius, m.mem_temp_c);
+            put("intake", "Intake temperature", Unit::Celsius, m.intake_c);
+            put("power", "GPU power (chip)", Unit::Watt, m.power_w);
+            put("tbp", "Board power (total)", Unit::Watt, m.board_power_w);
+            put("clock", "Core clock", Unit::MHz, m.clock_mhz);
+            put("memclock", "Memory clock", Unit::MHz, m.vram_clock_mhz);
+            put("voltage", "Core voltage", Unit::Millivolt, m.voltage_mv);
+            put("fan", "Fan speed", Unit::Rpm, m.fan_rpm);
+            put("fanduty", "Fan duty", Unit::Percent, m.fan_duty);
+            put("usage", "GPU usage (driver)", Unit::Percent, m.usage);
         }
     }
 }

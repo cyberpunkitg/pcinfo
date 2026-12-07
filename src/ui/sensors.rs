@@ -67,7 +67,7 @@ impl SensorsUi {
         let adapters = crate::win::adapters();
         let mut selected: BTreeSet<String> = ["cpu.load", "cpu.clock.max", "mem.load"].iter().map(|s| s.to_string()).collect();
         for a in adapters.iter().filter(|a| !a.software) {
-            selected.insert(format!("gpu.{}.adlx.temp", a.name));
+            selected.insert(format!("gpu.{}.temp", a.name));
         }
         let cpu_name = crate::win::reg_string(r"HARDWARE\DESCRIPTION\System\CentralProcessor\0", "ProcessorNameString")
             .map(|s| s.trim().to_string())
@@ -171,11 +171,11 @@ impl SensorsUi {
                         ui.add(egui::Label::new(RichText::new(&g).strong()).extend());
                         ui.horizontal(|ui| {
                             let id = |k: &str| format!("gpu.{g}.{k}");
-                            chip(ui, "Temperature", l.get(&id("adlx.temp")), 100.0, chart::GPU);
-                            chip(ui, "Hotspot", l.get(&id("adlx.hotspot")), 110.0, chart::GPU);
-                            chip(ui, "Board power", l.get(&id("adlx.tbp")).or_else(|| l.get(&id("adlx.power"))), 0.0, chart::GPU);
+                            chip(ui, "Temperature", l.get(&id("temp")), 100.0, chart::GPU);
+                            chip(ui, "Hotspot", l.get(&id("hotspot")), 110.0, chart::GPU);
+                            chip(ui, "Board power", l.get(&id("tbp")).or_else(|| l.get(&id("power"))), 0.0, chart::GPU);
                             chip(ui, "Load", l.get(&id("load")), 100.0, chart::GPU);
-                            chip(ui, "Clock", l.get(&id("adlx.clock")), 0.0, chart::GPU);
+                            chip(ui, "Clock", l.get(&id("clock")), 0.0, chart::GPU);
                             if let Some(v) = l.v(&id("vram")) {
                                 let total = self.vram_total.get(&g).copied().unwrap_or(0) as f64;
                                 let frac = if total > 0.0 { v / total } else { 0.0 };
@@ -249,7 +249,7 @@ impl SensorsUi {
         }
         for (i, g) in gpu_groups(l).into_iter().enumerate() {
             let load = l.v(&format!("gpu.{g}.load")).unwrap_or(0.0);
-            let temp = l.v(&format!("gpu.{g}.adlx.temp")).map(|t| format!(" ({t:.0} °C)")).unwrap_or_default();
+            let temp = l.v(&format!("gpu.{g}.temp")).map(|t| format!(" ({t:.0} °C)")).unwrap_or_default();
             out.push(Device {
                 key: format!("gpu:{g}"),
                 title: format!("GPU {i}"),
@@ -516,16 +516,16 @@ impl SensorsUi {
 
         // Driver telemetry (ADLX), two charts per row.
         let groups: Vec<(&str, Vec<Series>)> = vec![
-            ("Clocks", [("adlx.clock", chart::GPU, true), ("adlx.memclock", chart::SECOND, false)].iter().filter_map(|(k, c, f)| l.get(&id(k)).map(|s| Series { sensor: s, color: *c, fill: *f })).collect()),
+            ("Clocks", [("clock", chart::GPU, true), ("memclock", chart::SECOND, false)].iter().filter_map(|(k, c, f)| l.get(&id(k)).map(|s| Series { sensor: s, color: *c, fill: *f })).collect()),
             (
                 "Temperatures",
-                [("adlx.temp", chart::GPU, true), ("adlx.hotspot", chart::SECOND, false), ("adlx.memtemp", chart::THIRD, false)]
+                [("temp", chart::GPU, true), ("hotspot", chart::SECOND, false), ("memtemp", chart::THIRD, false)]
                     .iter()
                     .filter_map(|(k, c, f)| l.get(&id(k)).map(|s| Series { sensor: s, color: *c, fill: *f }))
                     .collect(),
             ),
-            ("Board power", [("adlx.tbp", chart::GPU, true), ("adlx.power", chart::SECOND, false)].iter().filter_map(|(k, c, f)| l.get(&id(k)).map(|s| Series { sensor: s, color: *c, fill: *f })).collect()),
-            ("Fan", [("adlx.fan", chart::GPU, true)].iter().filter_map(|(k, c, f)| l.get(&id(k)).map(|s| Series { sensor: s, color: *c, fill: *f })).collect()),
+            ("Board power", [("tbp", chart::GPU, true), ("power", chart::SECOND, false)].iter().filter_map(|(k, c, f)| l.get(&id(k)).map(|s| Series { sensor: s, color: *c, fill: *f })).collect()),
+            ("Fan", [("fan", chart::GPU, true)].iter().filter_map(|(k, c, f)| l.get(&id(k)).map(|s| Series { sensor: s, color: *c, fill: *f })).collect()),
         ];
         let groups: Vec<_> = groups.into_iter().filter(|(_, s)| !s.is_empty()).collect();
         if !groups.is_empty() {
@@ -550,13 +550,13 @@ impl SensorsUi {
             items.push(("Dedicated memory", if vram_total > 0.0 { format!("{} / {} GB", gb(v), gb(vram_total)) } else { format!("{} GB", gb(v)) }));
         }
         for (label, k) in [
-            ("Temperature", "adlx.temp"),
-            ("Hotspot", "adlx.hotspot"),
-            ("Board power", "adlx.tbp"),
-            ("Core clock", "adlx.clock"),
-            ("Memory clock", "adlx.memclock"),
-            ("Core voltage", "adlx.voltage"),
-            ("Fan", "adlx.fan"),
+            ("Temperature", "temp"),
+            ("Hotspot", "hotspot"),
+            ("Board power", "tbp"),
+            ("Core clock", "clock"),
+            ("Memory clock", "memclock"),
+            ("Core voltage", "voltage"),
+            ("Fan", "fan"),
         ] {
             if let Some(s) = l.get(&id(k)) {
                 items.push((label, s.unit.format(s.value)));

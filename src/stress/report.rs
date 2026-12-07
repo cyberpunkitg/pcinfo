@@ -69,12 +69,12 @@ const SERIES: [Series; 11] = [
     Series { name: "CPU core voltage", unit: Unit::Volt, get: |s| by_id(s, "cpu.vcore") },
     Series { name: "CPU load", unit: Unit::Percent, get: |s| by_id(s, "cpu.load") },
     Series { name: "CPU clock (fastest core)", unit: Unit::MHz, get: |s| by_id(s, "cpu.clock.max") },
-    Series { name: "GPU temperature", unit: Unit::Celsius, get: |s| gpu(s, ".adlx.temp") },
-    Series { name: "GPU hotspot", unit: Unit::Celsius, get: |s| gpu(s, ".adlx.hotspot") },
-    Series { name: "VRAM temperature", unit: Unit::Celsius, get: |s| gpu(s, ".adlx.memtemp") },
-    Series { name: "GPU power", unit: Unit::Watt, get: |s| gpu(s, ".adlx.tbp").or_else(|| gpu(s, ".adlx.power")) },
-    Series { name: "GPU load", unit: Unit::Percent, get: |s| gpu(s, ".adlx.usage") },
-    Series { name: "GPU clock", unit: Unit::MHz, get: |s| gpu(s, ".adlx.clock") },
+    Series { name: "GPU temperature", unit: Unit::Celsius, get: |s| gpu(s, ".temp") },
+    Series { name: "GPU hotspot", unit: Unit::Celsius, get: |s| gpu(s, ".hotspot") },
+    Series { name: "VRAM temperature", unit: Unit::Celsius, get: |s| gpu(s, ".memtemp") },
+    Series { name: "GPU power", unit: Unit::Watt, get: |s| gpu(s, ".tbp").or_else(|| gpu(s, ".power")) },
+    Series { name: "GPU load", unit: Unit::Percent, get: |s| gpu(s, ".usage") },
+    Series { name: "GPU clock", unit: Unit::MHz, get: |s| gpu(s, ".clock") },
 ];
 
 /// Watches `run` until it is done, then writes the report and the history entry. The

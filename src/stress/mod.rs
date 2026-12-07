@@ -122,11 +122,11 @@ pub const LIMITS: [LimitKind; 8] = [
     LimitKind { name: "CPU temperature", unit: "°C", max: 120.0, step: 0.5, value: |l| &mut l.cpu_temp, sensor: cpu_temp, missing: NEEDS_PAWNIO },
     LimitKind { name: "CPU power", unit: "W", max: 1000.0, step: 1.0, value: |l| &mut l.cpu_power, sensor: |s| find(s, |id| id == "cpu.power").map(|s| s.value), missing: NEEDS_PAWNIO },
     LimitKind { name: "CPU voltage", unit: "V", max: 2.0, step: 0.005, value: |l| &mut l.cpu_voltage, sensor: |s| find(s, |id| id == "cpu.vcore").map(|s| s.value), missing: NEEDS_PAWNIO },
-    LimitKind { name: "GPU temperature", unit: "°C", max: 120.0, step: 0.5, value: |l| &mut l.gpu_temp, sensor: |s| gpu_max(s, ".adlx.temp"), missing: "no GPU sensor" },
-    LimitKind { name: "GPU hotspot", unit: "°C", max: 130.0, step: 0.5, value: |l| &mut l.gpu_hotspot, sensor: |s| gpu_max(s, ".adlx.hotspot"), missing: "no GPU sensor" },
-    LimitKind { name: "VRAM temperature", unit: "°C", max: 130.0, step: 0.5, value: |l| &mut l.gpu_memtemp, sensor: |s| gpu_max(s, ".adlx.memtemp"), missing: "no sensor for it" },
-    LimitKind { name: "GPU power", unit: "W", max: 1000.0, step: 1.0, value: |l| &mut l.gpu_power, sensor: |s| gpu_max(s, ".adlx.tbp").or_else(|| gpu_max(s, ".adlx.power")), missing: "no GPU sensor" },
-    LimitKind { name: "GPU voltage", unit: "mV", max: 1500.0, step: 5.0, value: |l| &mut l.gpu_voltage, sensor: |s| gpu_max(s, ".adlx.voltage"), missing: "no sensor for it" },
+    LimitKind { name: "GPU temperature", unit: "°C", max: 120.0, step: 0.5, value: |l| &mut l.gpu_temp, sensor: |s| gpu_max(s, ".temp"), missing: "no GPU sensor" },
+    LimitKind { name: "GPU hotspot", unit: "°C", max: 130.0, step: 0.5, value: |l| &mut l.gpu_hotspot, sensor: |s| gpu_max(s, ".hotspot"), missing: "no GPU sensor" },
+    LimitKind { name: "VRAM temperature", unit: "°C", max: 130.0, step: 0.5, value: |l| &mut l.gpu_memtemp, sensor: |s| gpu_max(s, ".memtemp"), missing: "no sensor for it" },
+    LimitKind { name: "GPU power", unit: "W", max: 1000.0, step: 1.0, value: |l| &mut l.gpu_power, sensor: |s| gpu_max(s, ".tbp").or_else(|| gpu_max(s, ".power")), missing: "no GPU sensor" },
+    LimitKind { name: "GPU voltage", unit: "mV", max: 1500.0, step: 5.0, value: |l| &mut l.gpu_voltage, sensor: |s| gpu_max(s, ".voltage"), missing: "no sensor for it" },
 ];
 
 pub struct Run {
@@ -774,7 +774,7 @@ fn print_report(run: &Run, sensors: &Shared) -> i32 {
     if let Some(p) = max("cpu.power") {
         println!("CPU power max: {p:.0} W");
     }
-    for x in snap.iter().filter(|x| x.id.starts_with("gpu.") && (x.id.ends_with(".adlx.temp") || x.id.ends_with(".adlx.hotspot") || x.id.ends_with(".adlx.power") || x.id.ends_with(".adlx.tbp") || x.id.ends_with(".adlx.vram_used"))) {
+    for x in snap.iter().filter(|x| x.id.starts_with("gpu.") && (x.id.ends_with(".temp") || x.id.ends_with(".hotspot") || x.id.ends_with(".power") || x.id.ends_with(".tbp") || x.id.ends_with(".vram"))) {
         println!("{} max: {}", x.name, x.unit.format(x.max));
     }
     for e in run.errors().iter().take(20) {

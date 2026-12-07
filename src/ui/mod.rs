@@ -494,7 +494,7 @@ fn tray_tip(snap: &[crate::sensors::Sensor]) -> String {
         let t = v("cpu.temp").map(|t| format!(", {t:.0} \u{b0}C")).unwrap_or_default();
         parts.push(format!("CPU {l:.0} %{t}"));
     }
-    if let Some(s) = snap.iter().find(|s| s.id.starts_with("gpu.") && s.id.ends_with(".adlx.temp")) {
+    if let Some(s) = snap.iter().find(|s| s.id.starts_with("gpu.") && s.id.ends_with(".temp")) {
         parts.push(format!("GPU {:.0} \u{b0}C", s.value));
     }
     if let Some(m) = v("mem.load") {
@@ -512,7 +512,7 @@ mod tests {
         let snap = [
             Sensor::one("cpu.load", Unit::Percent, 12.4),
             Sensor::one("cpu.temp", Unit::Celsius, 49.0),
-            Sensor::one("gpu.AMD Radeon RX 9070 XT.adlx.temp", Unit::Celsius, 44.2),
+            Sensor::one("gpu.AMD Radeon RX 9070 XT.temp", Unit::Celsius, 44.2),
             Sensor::one("mem.load", Unit::Percent, 38.0),
         ];
         let tip = super::tray_tip(&snap);

@@ -1213,20 +1213,20 @@ fn top_bar(ui: &mut Ui, snap: &[Sensor], run: Option<&Run>, topo: &Topology) {
             }
         });
         group(ui, "GPU", &mut |ui| {
-            if let Some(s) = gpu(".adlx.temp") {
-                let hot = gpu(".adlx.hotspot").map(|h| format!(" / {:.0}", h.value)).unwrap_or_default();
+            if let Some(s) = gpu(".temp") {
+                let hot = gpu(".hotspot").map(|h| format!(" / {:.0}", h.value)).unwrap_or_default();
                 item(ui, "temp", format!("{:.0}{hot} °C", s.value));
             }
-            if let Some(s) = gpu(".adlx.voltage") {
+            if let Some(s) = gpu(".voltage") {
                 item(ui, "voltage", format!("{:.0} mV", s.value));
             }
-            if let Some(s) = gpu(".adlx.tbp").or_else(|| gpu(".adlx.power")) {
+            if let Some(s) = gpu(".tbp").or_else(|| gpu(".power")) {
                 item(ui, "power", format!("{:.0} W", s.value));
             }
-            if let Some(s) = gpu(".adlx.usage").or_else(|| gpu(".load")) {
+            if let Some(s) = gpu(".usage").or_else(|| gpu(".load")) {
                 item(ui, "load", format!("{:.0} %", s.value));
             }
-            if let Some(s) = gpu(".adlx.clock") {
+            if let Some(s) = gpu(".clock") {
                 item(ui, "clock", format!("{:.0} MHz", s.value));
             }
             if let Some(s) = gpu(".vram") {
@@ -1286,18 +1286,18 @@ fn gpu_charts(ui: &mut Ui, snap: &[Sensor], now: f64, run_secs: f64) {
     let size = vec2(w, 90.0);
     let window = (run_secs + 15.0).clamp(60.0, 600.0);
     ui.horizontal_top(|ui| {
-        if let Some(t) = gpu_sensor(snap, ".adlx.temp") {
+        if let Some(t) = gpu_sensor(snap, ".temp") {
             ui.vertical(|ui| {
                 ui.set_max_width(w);
                 let mut series = vec![Series::fill(t, chart::NET)];
-                series.extend([".adlx.hotspot", ".adlx.memtemp"].iter().filter_map(|k| gpu_sensor(snap, k)).zip([chart::SECOND, chart::THIRD]).map(|(s, c)| Series::line(s, c)));
+                series.extend([".hotspot", ".memtemp"].iter().filter_map(|k| gpu_sensor(snap, k)).zip([chart::SECOND, chart::THIRD]).map(|(s, c)| Series::line(s, c)));
                 chart::labelled(ui, "GPU temperature", size, &series, now, window, None);
             });
         }
-        if let Some(p) = gpu_sensor(snap, ".adlx.tbp").or_else(|| gpu_sensor(snap, ".adlx.power")) {
+        if let Some(p) = gpu_sensor(snap, ".tbp").or_else(|| gpu_sensor(snap, ".power")) {
             ui.vertical(|ui| chart::labelled(ui, "GPU power", size, &[Series::fill(p, chart::GPU)], now, window, None));
         }
-        if let Some(l) = gpu_sensor(snap, ".adlx.usage") {
+        if let Some(l) = gpu_sensor(snap, ".usage") {
             ui.vertical(|ui| chart::labelled(ui, "GPU load", size, &[Series::fill(l, chart::CPU)], now, window, Some(100.0)));
         }
     });
