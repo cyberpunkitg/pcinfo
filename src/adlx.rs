@@ -166,12 +166,6 @@ pub fn pcie_link(info: &Kv) -> Option<(u32, u32)> {
     (lanes > 0).then_some((generation, lanes))
 }
 
-/// Driver info of the AMD GPU with this PnP instance id.
-pub fn gpu_by_pnp(instance_id: &str) -> Option<Kv> {
-    init().ok()?;
-    (0..gpu_count()).map(gpu_info).find(|kv| get(kv, "", "pnp").is_some_and(|p| p.eq_ignore_ascii_case(instance_id)))
-}
-
 /// "min|max|step" → (min, max, step)
 pub fn parse_range(v: &str) -> Option<(i64, i64, i64)> {
     let mut it = v.split('|').map(|x| x.parse::<i64>().ok());

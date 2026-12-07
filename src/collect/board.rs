@@ -2,7 +2,7 @@
 
 use super::wmi_util::{self as w};
 use crate::model::{Level, Section};
-use crate::{adlx, win};
+use crate::win;
 
 pub fn chipset_from_model(model: &str) -> Option<&'static str> {
     // Board names carry the chipset; Windows has no API that names it directly.
@@ -183,25 +183,16 @@ fn resizable_bar(s: &mut Section) {
             );
         }
     }
-    if adlx::init().is_ok() {
-        for i in 0..adlx::gpu_count() {
-            let info = adlx::gpu_info(i);
-            let caps = adlx::tuning_caps(i);
-            let name = adlx::get(&info, "", "name").unwrap_or("AMD GPU").to_string();
-            match (adlx::get(&caps, "sam", "supported"), adlx::get(&caps, "sam", "enabled")) {
-                (Some("1"), Some("1")) => {
-                    s.kv_level(format!("{name} (AMD SAM)"), "Enabled", Level::Good, None);
-                }
-                (Some("1"), _) => {
-                    s.kv_level(format!("{name} (AMD SAM)"), "Supported, off", Level::Warn, None);
-                }
-                (Some(_), _) => {
-                    s.kv(format!("{name} (AMD SAM)"), "Not supported");
-                }
-                _ => {}
-            }
-            any = true;
-        }
+    // The vendor's own switch (AMD Smart Access Memory), from each GPU's provider.
+    for p in crate::providers::gpu::all() {
+        let Some(b) = p.resizable_bar() else { continue };
+        let label = format!("{} ({})", p.gpu().name.trim(), b.name);
+        match (b.supported, b.enabled) {
+            (true, true) => s.kv_level(label, "Enabled", Level::Good, None),
+            (true, false) => s.kv_level(label, "Supported, off", Level::Warn, None),
+            (false, _) => s.kv(label, "Not supported"),
+        };
+        any = true;
     }
     if !any {
         s.note("Could not determine Resizable BAR state.");

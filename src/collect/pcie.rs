@@ -12,8 +12,10 @@ pub fn collect() -> Vec<Section> {
     }
     let mut out = Vec::new();
     let gpus: Vec<usize> = devs.iter().enumerate().filter(|(_, d)| d.base_class == 0x03).map(|(i, _)| i).collect();
+    let providers = if gpus.is_empty() { Vec::new() } else { crate::providers::gpu::all() };
     for &g in &gpus {
-        let vendor = crate::adlx::gpu_by_pnp(&devs[g].instance_id).and_then(|kv| crate::adlx::pcie_link(&kv));
+        // The real link as the vendor reports it (Windows sees only the switch inside RDNA cards).
+        let vendor = providers.iter().find(|p| p.gpu().devinst == Some(devs[g].devinst)).and_then(|p| p.pcie_link());
         out.push(gpu_bus_section(&devs, g, vendor, format!("Graphics card link: {}", devs[g].name)));
     }
 
