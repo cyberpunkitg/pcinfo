@@ -1,0 +1,62 @@
+# PC Info
+
+Hardware information and monitoring for Windows (Rust + egui).
+
+```powershell
+cargo run --release            # window
+cargo run --release -- --dump  # every tab as JSON + a sensor snapshot, no window
+cargo run --release -- --export  # save the HTML + JSON report to Documents\PC Info reports, no window
+cargo run --release -- --tab pcie  # open on a given tab
+cargo run --release -- --tab sensors --page gpu  # sensors page: cpu, mem, disk, net, gpu, custom, combined
+cargo run --release -- --stress cpu 60      # a stress test without a window (see `--stress` alone for the list)
+cargo run --release -- --stress 3d 600 save # ... and write its HTML report and history entry
+cargo run --release -- --bench cpu memory gpu disk=C  # benchmarks without a window
+```
+
+`pcinfo --startup` is what the Windows startup entry runs (added only while a GPU preset waits for
+confirmation or a stable preset is set to apply at startup): crash check, then that preset, no window.
+
+Set `PCINFO_PROFILE` to a file path to log UI frame time and CPU use every 3 seconds (add
+`PCINFO_PROFILE_PASSIVE=1` to see the real frame rhythm instead of forcing repaints).
+`PCINFO_GFX=dx12|vulkan|gl` picks the renderer, for comparing smoothness.
+
+Building needs the MSVC Build Tools (the ADLX shim in `native/` is C++).
+
+Tabs: Overview, Sensors, CPU, GPU, Motherboard & BIOS, PCIe, Storage, Memory, Display (with DDC/CI monitor controls), GPU Tuning (AMD, presets with crash protection), Stress tests, Benchmarks, Crash history, OS & Drivers, Network & Audio, Peripherals / USB (with a live connect/disconnect log), Processes (live list, details, end process). Plan, architecture and what each later feature
+can and cannot do on this hardware: [ROADMAP.md](ROADMAP.md).
+
+**Export report** (top bar) saves every tab, the USB log, the process list and a sensor snapshot as one
+self-contained HTML page plus a JSON file in `Documents\PC Info reports`.
+
+**Tray**: PC Info shows an icon in the notification area; its tooltip has CPU load and temperature, GPU
+temperature and RAM load, left click brings the window back, right click has Open and Exit. With **Close to
+tray** (bottom of the side bar) the window's close button hides it and PC Info keeps running (USB log, GPU tuning
+crash protection); starting PC Info again brings back the hidden copy.
+
+**Stress tests**: CPU, CPU + RAM, Linpack, Memory, 3D Adaptive (Steady / Variable / Switch / Coil whine), VRAM,
+Storage, Power (CPU + GPU), Monitoring only and Combined. Every test checks its results and names where an error
+happened (thread, address, pixel, drive offset); limits on temperatures, power and voltages stop a run. Test
+plans run tests one after another (also while the window is hidden in the tray). After each run an HTML report
+with charts goes to `Documents\PC Info reports` and the run goes into the history (with the GPU tuning preset
+applied at the time); optionally a clean 3D run of 10 minutes or more marks the applied preset stable.
+
+**Benchmarks**: CPU (six kinds of work, one thread and all threads, in points), memory (read / write / copy speed,
+delay of each cache level and the RAM), GPU (FP32 TFLOPS, video memory speed), a drive (sequential and random 4 KB
+reads and writes, 1 and 32 at once). Results are kept with the GPU preset applied at the time and can be compared
+with any earlier result.
+
+Diagnostics: `PCINFO_GPU_BACKEND=dx12|vulkan` picks the API of the GPU tests, `PCINFO_GPU_TRACE=<file>` logs the
+steps of opening the GPU, `PCINFO_STRESS_FAULT=<logical processor>|vram|3d` injects an error to check that a test catches it.
+
+Third-party components and their licenses: [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md).
+
+## PawnIO (optional)
+
+With the free [PawnIO](https://pawnio.eu) driver installed and PC Info running as administrator, the Memory tab
+shows the DDR5 timings the memory controller runs and the Sensors tab shows CPU temperature (Tctl, per CCD) and
+package power (AMD Ryzen 7000/9000). From the SMU's power-management table it also shows the core voltage
+(VDDCR_VDD), SoC, VDDG, VDDP and VDD_MISC voltages, FCLK / UCLK / MCLK, PPT / TDC / EDC against their limits, and
+per-core voltage, power, temperature and clock (Ryzen 9000; table layouts 0x00620105, 0x00621102, 0x00620205,
+0x00621202; Ryzen 7000: 0x00540004). The stress tests use the core voltage for their CPU voltage limit. The
+modules come from namazso/PawnIO.Modules (LGPL-2.1, `assets/pawnio/`); only read functions are called.
+`pcinfo --hwtest <file>` writes the raw register reads and the whole SMU table to a file.

@@ -1,0 +1,512 @@
+//! Main window: tab list on the left, search and admin banner on top.
+
+mod chart;
+mod display;
+mod live;
+mod profile;
+mod sections;
+mod processes;
+mod sensors;
+mod smooth;
+mod stress;
+mod bench;
+mod tuning;
+
+use crate::collect::{Loader, board, cpu, display as display_info, gpu, overview, pcie, stability, storage};
+use crate::model::Section;
+use crate::win;
+use egui::{RichText, Ui};
+
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+enum Tab {
+    Overview,
+    Sensors,
+    Cpu,
+    Gpu,
+    Board,
+    Pcie,
+    Storage,
+    Memory,
+    Display,
+    Tuning,
+    Stress,
+    Bench,
+    Crash,
+    Os,
+    NetAudio,
+    Usb,
+    Processes,
+}
+
+const TABS: [(Tab, &str); 17] = [
+    (Tab::Overview, "Overview"),
+    (Tab::Sensors, "Sensors"),
+    (Tab::Cpu, "CPU"),
+    (Tab::Gpu, "GPU"),
+    (Tab::Board, "Motherboard & BIOS"),
+    (Tab::Pcie, "PCIe"),
+    (Tab::Storage, "Storage"),
+    (Tab::Memory, "Memory"),
+    (Tab::Display, "Display"),
+    (Tab::Tuning, "GPU Tuning"),
+    (Tab::Stress, "Stress tests"),
+    (Tab::Bench, "Benchmarks"),
+    (Tab::Crash, "Crash history"),
+    (Tab::Os, "OS & Drivers"),
+    (Tab::NetAudio, "Network & Audio"),
+    (Tab::Usb, "Peripherals / USB"),
+    (Tab::Processes, "Processes"),
+];
+
+/// `--tab <name>` opens the app on that tab (the name as in the side panel, any case,
+/// or one of its words: `--tab pcie`, `--tab motherboard`, `--tab tuning`).
+fn start_tab() -> Tab {
+    let args: Vec<String> = std::env::args().collect();
+    let Some(want) = args.iter().position(|a| a == "--tab").and_then(|i| args.get(i + 1)) else { return Tab::Overview };
+    let want = want.to_lowercase();
+    TABS.iter()
+        .find(|(_, name)| {
+            let n = name.to_lowercase();
+            n == want || n.split_whitespace().any(|w| w == want)
+        })
+        .map_or(Tab::Overview, |(t, _)| *t)
+}
+
+pub struct App {
+    tab: Tab,
+    loaders: Vec<(Tab, Loader)>,
+    sensors: crate::sensors::Shared,
+    sensors_ui: sensors::SensorsUi,
+    topo: cpu::Topology,
+    search: String,
+    admin: bool,
+    profile: Option<profile::Profile>,
+    display_ui: display::DisplayUi,
+    tuning_ui: tuning::TuningUi,
+    processes_ui: processes::ProcessesUi,
+    stress_ui: stress::StressUi,
+    bench_ui: bench::BenchUi,
+    /// Closing the window hides it to the tray instead of exiting.
+    close_to_tray: bool,
+    /// Result of the last report export: message and the HTML file.
+    export_msg: Option<(String, Option<std::path::PathBuf>)>,
+    /// USB log generation the Peripherals tab was last collected at.
+    usb_gen: u64,
+}
+
+impl App {
+    pub fn new(cc: &eframe::CreationContext<'_>) -> Self {
+        let ctx = cc.egui_ctx.clone();
+        // egui glides for up to 0.3 s after each wheel notch, which reads as lag; keep it short.
+        ctx.all_styles_mut(|s| s.scroll_animation = egui::style::ScrollAnimation { points_per_second: 3000.0, duration: egui::Rangef::new(0.05, 0.12) });
+        // Remember the GPU tuning state for crash history (reads the driver, writes only the log).
+        std::thread::spawn(crate::tuning_log::record_observed);
+        let app = App {
+            tab: start_tab(),
+            loaders: vec![
+                (Tab::Overview, Loader::new("overview", overview::collect)),
+                (Tab::Cpu, Loader::new("cpu", cpu::collect)),
+                (Tab::Gpu, Loader::new("gpu", gpu::collect)),
+                (Tab::Board, Loader::new("board", board::collect)),
+                (Tab::Pcie, Loader::new("pcie", pcie::collect)),
+                (Tab::Storage, Loader::new("storage", storage::collect)),
+                (Tab::Display, Loader::new("display", display_info::collect)),
+                (Tab::Crash, Loader::new("crash", stability::collect)),
+                (Tab::Memory, Loader::new("memory", crate::collect::memory::collect)),
+                (Tab::Os, Loader::new("os", crate::collect::os::collect)),
+                (Tab::NetAudio, Loader::new("netaudio", crate::collect::netaudio::collect)),
+                (Tab::Usb, Loader::new("usb", crate::collect::usb::collect)),
+            ],
+            sensors: crate::sensors::start({
+                let ctx = ctx.clone();
+                move || ctx.request_repaint()
+            }),
+            sensors_ui: sensors::SensorsUi::new(),
+            topo: cpu::topology(),
+            search: String::new(),
+            admin: win::is_admin(),
+            profile: profile::Profile::from_env(),
+            display_ui: display::DisplayUi::default(),
+            tuning_ui: tuning::TuningUi::new(&ctx),
+            processes_ui: processes::ProcessesUi::new(&ctx),
+            stress_ui: stress::StressUi::new(),
+            bench_ui: bench::BenchUi::new(),
+            export_msg: None,
+            close_to_tray: settings_read().close_to_tray,
+            usb_gen: crate::usb_log::generation(),
+        };
+        crate::tray::start(
+            {
+                let ctx = ctx.clone();
+                move || ctx.send_viewport_cmd(egui::ViewportCommand::Close)
+            },
+            {
+                let sensors = app.sensors.clone();
+                move || tray_tip(&sensors.lock().unwrap().snapshot)
+            },
+        );
+        crate::usb_log::start({
+            let ctx = ctx.clone();
+            move || ctx.request_repaint()
+        });
+        for (_, l) in &app.loaders {
+            let ctx = ctx.clone();
+            l.start(move || ctx.request_repaint());
+        }
+        app
+    }
+
+    fn loader(&self, tab: Tab) -> Option<&Loader> {
+        self.loaders.iter().find(|(t, _)| *t == tab).map(|(_, l)| l)
+    }
+
+    fn top_bar(&mut self, ui: &mut Ui) {
+        ui.horizontal(|ui| {
+            ui.label("Search");
+            let r = ui.add(egui::TextEdit::singleline(&mut self.search).hint_text("any parameter, value or sensor").desired_width(320.0));
+            if ui.input(|i| i.modifiers.command && i.key_pressed(egui::Key::F)) {
+                r.request_focus();
+            }
+            if !self.search.is_empty() && ui.small_button("✖").clicked() {
+                self.search.clear();
+            }
+            if let Some(l) = self.loader(self.tab)
+                && ui.button("Refresh").clicked()
+            {
+                let ctx = ui.ctx().clone();
+                l.start(move || ctx.request_repaint());
+            }
+            if ui.button("Export report").on_hover_text(r"Saves every tab and a sensor snapshot as an HTML page and a JSON file in Documents\PC Info reports.").clicked() {
+                self.export();
+            }
+            if let Some((msg, path)) = self.export_msg.clone() {
+                ui.label(RichText::new(msg).small());
+                if let Some(p) = path {
+                    if ui.small_button("Open").clicked() {
+                        let _ = std::process::Command::new("explorer.exe").arg(&p).spawn();
+                    }
+                    if ui.small_button("Show in folder").clicked() {
+                        let _ = std::process::Command::new("explorer.exe").arg(format!("/select,{}", p.display())).spawn();
+                    }
+                }
+                if ui.small_button("✖").clicked() {
+                    self.export_msg = None;
+                }
+            }
+            if !self.admin {
+                ui.separator();
+                ui.label(RichText::new("Not running as administrator: some data is hidden.").weak());
+                if ui.button("Restart as administrator").clicked() && win::relaunch_as_admin() {
+                    ui.ctx().send_viewport_cmd(egui::ViewportCommand::Close);
+                }
+            }
+        });
+    }
+
+    /// Writes the report from what the tabs have collected so far.
+    fn export(&mut self) {
+        let mut tabs: Vec<(&str, Vec<crate::model::Section>)> = Vec::new();
+        let mut pending = Vec::new();
+        for (tab, name) in TABS {
+            let mut sections = Vec::new();
+            if tab == Tab::Usb {
+                sections.push(usb_log_section());
+            }
+            if tab == Tab::Processes {
+                sections.push(processes::report_section());
+            }
+            match self.loader(tab).map(|l| l.get()) {
+                Some(Some((s, _))) => sections.extend(s.iter().cloned()),
+                Some(None) => pending.push(name),
+                None => {}
+            }
+            if !sections.is_empty() {
+                tabs.push((name, sections));
+            }
+        }
+        let sensors = self.sensors.lock().unwrap().snapshot.clone();
+        self.export_msg = Some(match crate::export::save(&tabs, &sensors) {
+            Ok(p) => {
+                let still = if pending.is_empty() { String::new() } else { format!(" ({} still loading, left out)", pending.join(", ")) };
+                (format!("Saved {}{still}", p.file_name().map(|f| f.to_string_lossy().to_string()).unwrap_or_default()), Some(p))
+            }
+            Err(e) => (format!("Export failed: {e}"), None),
+        });
+    }
+
+    fn side_bar(&mut self, ui: &mut Ui) {
+        ui.add_space(6.0);
+        for (tab, name) in TABS {
+            if ui.selectable_label(self.tab == tab, RichText::new(name).size(15.0)).clicked() {
+                self.tab = tab;
+            }
+        }
+        ui.with_layout(egui::Layout::bottom_up(egui::Align::Min), |ui| {
+            ui.add_space(6.0);
+            if ui
+                .checkbox(&mut self.close_to_tray, "Close to tray")
+                .on_hover_text("Closing the window keeps PC Info running in the notification area (USB log, GPU tuning crash protection). Exit from the tray icon's menu.")
+                .changed()
+            {
+                settings_write(&Settings { close_to_tray: self.close_to_tray });
+            }
+        });
+    }
+
+    fn info_tab(&mut self, ui: &mut Ui, tab: Tab) {
+        // A USB device came or went: read the tree again (quietly, old data stays meanwhile).
+        let g = crate::usb_log::generation();
+        if tab == Tab::Usb && g != self.usb_gen {
+            self.usb_gen = g;
+            if let Some(l) = self.loader(Tab::Usb) {
+                let ctx = ui.ctx().clone();
+                l.reload(move || ctx.request_repaint());
+            }
+        }
+        let Some(loader) = self.loader(tab) else { return };
+        let id = format!("{tab:?}");
+        match loader.get() {
+            None => {
+                ui.horizontal(|ui| {
+                    ui.spinner();
+                    ui.label("Collecting…");
+                });
+            }
+            Some((sections, secs)) => {
+                // The USB connect/disconnect log goes on top of the Peripherals tab.
+                let sections = if tab == Tab::Usb {
+                    let mut v = vec![usb_log_section()];
+                    v.extend(sections.iter().cloned());
+                    std::sync::Arc::new(v)
+                } else {
+                    sections
+                };
+                smooth::vertical(ui, &id, false, |ui| {
+                    let (sensors, display_ui) = (&self.sensors, &mut self.display_ui);
+                    sections::show_sections_ext(ui, &sections, &id, |ui, s| {
+                        if tab == Tab::Gpu {
+                            live::gpu_metrics(ui, sensors, &s.title);
+                        }
+                        // DDC/CI controls under each monitor, found through its Windows display name.
+                        if tab == Tab::Display
+                            && let Some(r) = s.rows.iter().find(|r| r.key == display_info::OUTPUT_KEY)
+                        {
+                            let gdi = r.value.split(' ').next().unwrap_or_default();
+                            display_ui.panel(ui, gdi, &s.title);
+                        }
+                    });
+                    if tab == Tab::Cpu {
+                        live::cpu_cores(ui, &self.sensors, &self.topo);
+                    }
+                    ui.add_space(6.0);
+                    ui.label(RichText::new(format!("Collected in {secs:.1} s")).weak().small());
+                });
+            }
+        }
+    }
+
+    /// With a search query, show matches from every tab at once.
+    fn search_all(&mut self, ui: &mut Ui) {
+        let q = self.search.trim().to_lowercase();
+        smooth::vertical(ui, "search", false, |ui| {
+            let mut any = false;
+            for (tab, name) in TABS {
+                let Some(loader) = self.loader(tab) else { continue };
+                let Some((sections, _)) = loader.get() else { continue };
+                let hits: Vec<Section> = sections.iter().filter_map(|s| s.filtered(&q)).collect();
+                if hits.is_empty() {
+                    continue;
+                }
+                any = true;
+                ui.add_space(8.0);
+                if ui.link(RichText::new(format!("{name} ›")).size(18.0)).clicked() {
+                    self.tab = tab;
+                    self.search.clear();
+                }
+                sections::show_sections(ui, &hits, &format!("search/{name}"));
+            }
+            let st = self.sensors.lock().unwrap();
+            let sensor_hits: Vec<String> = st
+                .sensors
+                .iter()
+                .filter(|s| s.name.to_lowercase().contains(&q) || s.group.to_lowercase().contains(&q))
+                .map(|s| format!("{} — {}: {}", s.group, s.name, s.unit.format(s.value)))
+                .collect();
+            drop(st);
+            if !sensor_hits.is_empty() {
+                any = true;
+                ui.add_space(8.0);
+                if ui.link(RichText::new("Sensors ›").size(18.0)).clicked() {
+                    self.tab = Tab::Sensors;
+                }
+                for h in sensor_hits {
+                    ui.label(h);
+                }
+            }
+            if !any {
+                ui.label("Nothing matches the search.");
+            }
+        });
+    }
+}
+
+impl eframe::App for App {
+    fn ui(&mut self, ui: &mut Ui, frame: &mut eframe::Frame) {
+        let started = std::time::Instant::now();
+        self.draw(ui);
+        if let Some(p) = &mut self.profile {
+            let label = format!("{:?}", self.tab);
+            let gap = {
+                let st = self.sensors.lock().unwrap();
+                st.snapshot.iter().find(|s| s.id == "cpu.load").map_or(0.0, |s| {
+                    let h: Vec<f64> = s.history.iter().map(|v| v[0]).filter(|t| st.last_sample - t < 4.0).collect();
+                    h.windows(2).map(|w| w[1] - w[0]).fold(0.0, f64::max)
+                })
+            };
+            p.frame(ui.ctx(), started.elapsed().as_secs_f32() * 1000.0, frame.info().cpu_usage, &label, gap);
+        }
+    }
+}
+
+impl App {
+    fn draw(&mut self, ui: &mut Ui) {
+        self.display_ui.tick(ui.ctx());
+        // Close button: hide to the tray when asked to (unless Exit was chosen in the tray menu).
+        if ui.ctx().input(|i| i.viewport().close_requested()) {
+            if self.close_to_tray && !crate::tray::QUITTING.load(std::sync::atomic::Ordering::Relaxed) {
+                ui.ctx().send_viewport_cmd(egui::ViewportCommand::CancelClose);
+                crate::tray::hide_main();
+            } else {
+                crate::tray::stop();
+            }
+        }
+        egui::Panel::top("top").show(ui, |ui| {
+            ui.add_space(4.0);
+            self.top_bar(ui);
+            ui.add_space(2.0);
+        });
+        egui::Panel::left("tabs").resizable(false).exact_size(180.0).show(ui, |ui| self.side_bar(ui));
+        egui::CentralPanel::default().show(ui, |ui| {
+            let searching = !self.search.trim().is_empty();
+            self.processes_ui.set_active(self.tab == Tab::Processes);
+            match self.tab {
+                Tab::Processes => {
+                    let q = self.search.trim().to_lowercase();
+                    self.processes_ui.show(ui, &q);
+                }
+                Tab::Sensors => {
+                    let q = self.search.trim().to_lowercase();
+                    self.sensors_ui.show(ui, &self.sensors, &q, &self.topo);
+                }
+                Tab::Bench => {
+                    let busy = self.stress_ui.running();
+                    self.bench_ui.show(ui, busy);
+                }
+                Tab::Stress => {
+                    if self.stress_ui.show(ui, &self.sensors, &self.topo) {
+                        self.tab = Tab::Tuning;
+                    }
+                }
+                _ if searching => self.search_all(ui),
+                Tab::Tuning => self.tuning_ui.show(ui, &self.sensors),
+                t => self.info_tab(ui, t),
+            }
+        });
+    }
+}
+
+/// The live USB log as a section (newest first).
+fn usb_log_section() -> crate::model::Section {
+    use crate::model::{Level, Section, Table};
+    let entries = crate::usb_log::entries();
+    let mut s = Section::new("Connect / disconnect log");
+    let flaky = entries.iter().filter(|e| !e.note.is_empty()).count();
+    s.note(format!(
+        "USB devices plugged in and out, recorded while PC Info runs (kept between runs). A device that drops out and comes back within {} s is marked.",
+        crate::usb_log::FLAKY_SECS
+    ));
+    if flaky > 0 {
+        s.kv_level("Drop-outs", format!("{flaky} in this log"), Level::Warn, Some("A device that disconnects by itself usually has a loose or long cable, a worn port, a passive hub or not enough power from the port. Try another port (on the back of the PC) or cable.".into()));
+    }
+    if entries.is_empty() {
+        s.kv("Events", "None yet: plug or unplug a device to see it here");
+        return s;
+    }
+    let mut t = Table::new(&["When", "Event", "Device", "VID:PID", "Note"]);
+    for e in entries.iter().take(200) {
+        let level = if e.note.is_empty() { Level::Normal } else { Level::Warn };
+        t.row(
+            level,
+            vec![
+                e.time.format("%Y-%m-%d %H:%M:%S").to_string(),
+                if e.connected { "Connected" } else { "Disconnected" }.into(),
+                e.name.clone(),
+                crate::usb_log::vid_pid(&e.id),
+                e.note.clone(),
+            ],
+        );
+    }
+    s.table = Some(t);
+    s
+}
+
+#[derive(serde::Serialize, serde::Deserialize, Default)]
+struct Settings {
+    #[serde(default)]
+    close_to_tray: bool,
+}
+
+fn settings_path() -> Option<std::path::PathBuf> {
+    Some(std::path::PathBuf::from(std::env::var_os("LOCALAPPDATA")?).join("pcinfo").join("settings.json"))
+}
+
+fn settings_read() -> Settings {
+    settings_path().and_then(|p| std::fs::read_to_string(p).ok()).and_then(|t| serde_json::from_str(&t).ok()).unwrap_or_default()
+}
+
+fn settings_write(s: &Settings) {
+    if let Some(p) = settings_path() {
+        if let Some(d) = p.parent() {
+            let _ = std::fs::create_dir_all(d);
+        }
+        let _ = std::fs::write(p, serde_json::to_string_pretty(s).unwrap_or_default());
+    }
+}
+
+/// Tray tooltip: CPU load and temperature, GPU temperature, RAM load.
+fn tray_tip(snap: &[crate::sensors::Sensor]) -> String {
+    let v = |id: &str| snap.iter().find(|s| s.id == id).map(|s| s.value);
+    let mut parts = vec!["PC Info".to_string()];
+    if let Some(l) = v("cpu.load") {
+        let t = v("cpu.temp").map(|t| format!(", {t:.0} \u{b0}C")).unwrap_or_default();
+        parts.push(format!("CPU {l:.0} %{t}"));
+    }
+    if let Some(s) = snap.iter().find(|s| s.id.starts_with("gpu.") && s.id.ends_with(".adlx.temp")) {
+        parts.push(format!("GPU {:.0} \u{b0}C", s.value));
+    }
+    if let Some(m) = v("mem.load") {
+        parts.push(format!("RAM {m:.0} %"));
+    }
+    parts.join("\n")
+}
+
+#[cfg(test)]
+mod tests {
+    use crate::sensors::{Sensor, Unit};
+
+    #[test]
+    fn tray_tooltip() {
+        let snap = [
+            Sensor::one("cpu.load", Unit::Percent, 12.4),
+            Sensor::one("cpu.temp", Unit::Celsius, 49.0),
+            Sensor::one("gpu.AMD Radeon RX 9070 XT.adlx.temp", Unit::Celsius, 44.2),
+            Sensor::one("mem.load", Unit::Percent, 38.0),
+        ];
+        let tip = super::tray_tip(&snap);
+        assert_eq!(tip, "PC Info\nCPU 12 %, 49 \u{b0}C\nGPU 44 \u{b0}C\nRAM 38 %");
+        // The notification-area tooltip holds at most 127 characters.
+        assert!(tip.encode_utf16().count() < 128);
+        // Missing sensors are left out.
+        assert_eq!(super::tray_tip(&[]), "PC Info");
+    }
+}

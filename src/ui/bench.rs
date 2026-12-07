@@ -1,0 +1,293 @@
+//! Benchmarks tab: choose what to measure and run it, then see a result next to another
+//! one of the same kind (by default the one before it: for example before a GPU preset
+//! was applied), and the history of all results.
+
+use crate::bench::{self, BenchResult, Kind, Progress};
+use crate::stress::storage::{self as sstor, Drive};
+use egui::{Color32, RichText, Ui};
+use std::collections::HashMap;
+use std::sync::Arc;
+use std::sync::atomic::Ordering;
+use std::time::Instant;
+
+#[derive(Clone, serde::Serialize, serde::Deserialize)]
+#[serde(default)]
+struct Saved {
+    kinds: Vec<Kind>,
+    /// Root of the drive for the Drive benchmark ("C:\").
+    drive: String,
+}
+
+impl Default for Saved {
+    fn default() -> Self {
+        Saved { kinds: vec![Kind::Cpu, Kind::Memory, Kind::Gpu], drive: format!("{}\\", std::env::var("SystemDrive").unwrap_or_else(|_| "C:".into())) }
+    }
+}
+
+fn saved_path() -> Option<std::path::PathBuf> {
+    Some(std::path::PathBuf::from(std::env::var_os("LOCALAPPDATA")?).join("pcinfo").join("bench.json"))
+}
+
+pub struct BenchUi {
+    s: Saved,
+    progress: Option<Arc<Progress>>,
+    /// The history (oldest first), read again now and then.
+    history: Option<(Instant, Vec<BenchResult>)>,
+    /// Per kind: the history index of the result shown (default: the latest) and of the
+    /// one it is compared with (default: the one before the shown one).
+    shown: HashMap<Kind, usize>,
+    compare: HashMap<Kind, usize>,
+    drives: (Instant, Vec<Drive>),
+    clear_armed: bool,
+}
+
+impl BenchUi {
+    pub fn new() -> Self {
+        let s = saved_path().and_then(|p| std::fs::read_to_string(p).ok()).and_then(|t| serde_json::from_str(&t).ok()).unwrap_or_default();
+        BenchUi { s, progress: None, history: None, shown: HashMap::new(), compare: HashMap::new(), drives: (Instant::now(), Vec::new()), clear_armed: false }
+    }
+
+    fn save(&self) {
+        if let Some(p) = saved_path() {
+            let _ = std::fs::create_dir_all(p.parent().unwrap());
+            let _ = std::fs::write(p, serde_json::to_string_pretty(&self.s).unwrap_or_default());
+        }
+    }
+
+    fn running(&self) -> bool {
+        self.progress.as_ref().is_some_and(|p| !p.done.load(Ordering::Relaxed))
+    }
+
+    pub fn show(&mut self, ui: &mut Ui, stress_running: bool) {
+        let running = self.running();
+        if running {
+            ui.ctx().request_repaint_after(std::time::Duration::from_millis(250));
+        }
+        if self.history.as_ref().is_none_or(|h| h.0.elapsed().as_secs() >= if running { 1 } else { 3 }) {
+            self.history = Some((Instant::now(), bench::history()));
+        }
+        if self.drives.1.is_empty() || self.drives.0.elapsed().as_secs() >= 3 {
+            self.drives = (Instant::now(), sstor::drives());
+        }
+        super::smooth::vertical(ui, "bench-page", false, |ui| {
+            ui.add_space(4.0);
+            ui.heading("Benchmarks");
+            ui.label(
+                RichText::new("Short speed measurements, kept with the GPU tuning preset applied at the time: run one, change a setting (a preset, a BIOS option), run it again and compare. Close other programs first: they take speed away.")
+                    .weak(),
+            );
+            ui.add_space(8.0);
+            self.choices(ui, running);
+            ui.add_space(8.0);
+            self.controls(ui, running, stress_running);
+            ui.add_space(10.0);
+            self.results(ui);
+            ui.add_space(10.0);
+            self.history_list(ui);
+        });
+    }
+
+    fn choices(&mut self, ui: &mut Ui, running: bool) {
+        ui.add_enabled_ui(!running, |ui| {
+            egui::Grid::new("bench-kinds").num_columns(2).spacing([18.0, 8.0]).show(ui, |ui| {
+                for k in Kind::ALL {
+                    let mut on = self.s.kinds.contains(&k);
+                    if ui.checkbox(&mut on, RichText::new(k.label()).strong()).changed() {
+                        if on {
+                            self.s.kinds.push(k);
+                            self.s.kinds.sort_by_key(|x| Kind::ALL.iter().position(|y| y == x));
+                        } else {
+                            self.s.kinds.retain(|x| *x != k);
+                        }
+                    }
+                    ui.horizontal(|ui| {
+                        ui.label(RichText::new(k.about()).weak());
+                        if k == Kind::Disk {
+                            let name = |d: &Drive| {
+                                let label = if d.label.is_empty() { String::new() } else { format!(" {}", d.label) };
+                                format!("{}{label} ({} free)", d.root.trim_end_matches('\\'), crate::stress::cpu::bytes(d.free as usize))
+                            };
+                            let current = self.drives.1.iter().find(|d| d.root.eq_ignore_ascii_case(&self.s.drive)).map_or_else(|| self.s.drive.clone(), name);
+                            egui::ComboBox::from_id_salt("bench-drive").selected_text(current).show_ui(ui, |ui| {
+                                for d in &self.drives.1 {
+                                    ui.selectable_value(&mut self.s.drive, d.root.clone(), name(d));
+                                }
+                            });
+                        }
+                    });
+                    ui.end_row();
+                }
+            });
+        });
+    }
+
+    fn controls(&mut self, ui: &mut Ui, running: bool, stress_running: bool) {
+        ui.horizontal(|ui| {
+            let button = |text: &str, fill: Color32| egui::Button::new(RichText::new(text).size(16.0).color(Color32::WHITE)).fill(fill).min_size(egui::vec2(110.0, 30.0));
+            if running {
+                if ui.add(button("■  Stop", Color32::from_rgb(190, 50, 50))).clicked()
+                    && let Some(p) = &self.progress
+                {
+                    p.request_stop();
+                }
+            } else {
+                let ready = !self.s.kinds.is_empty() && !stress_running;
+                let why = if stress_running { "A stress test is running" } else { "Choose what to measure" };
+                if ui.add_enabled(ready, button("▶  Run", Color32::from_rgb(40, 140, 70))).on_disabled_hover_text(why).clicked() {
+                    self.save();
+                    self.shown.clear();
+                    self.compare.clear();
+                    self.progress = Some(bench::start(self.s.kinds.clone(), self.s.drive.clone()));
+                }
+            }
+            if let Some(p) = &self.progress {
+                let (text, frac) = p.state();
+                if running {
+                    ui.add(egui::ProgressBar::new(frac).desired_width(220.0).show_percentage());
+                }
+                ui.label(RichText::new(text).weak());
+            }
+        });
+        if let Some(p) = &self.progress {
+            for e in p.errors.lock().unwrap().iter() {
+                ui.label(RichText::new(e).color(Color32::from_rgb(240, 90, 90)));
+            }
+        }
+    }
+
+    fn results(&mut self, ui: &mut Ui) {
+        let hist = self.history.as_ref().map(|h| h.1.clone()).unwrap_or_default();
+        for k in Kind::ALL {
+            let mine: Vec<usize> = (0..hist.len()).filter(|&i| hist[i].kind == k).collect();
+            let Some(&latest) = mine.last() else { continue };
+            let cur = self.shown.get(&k).copied().filter(|i| mine.contains(i)).unwrap_or(latest);
+            let before = mine.iter().rev().copied().find(|&i| i < cur);
+            let base = self.compare.get(&k).copied().filter(|i| mine.contains(i) && *i != cur).or(before);
+            let r = &hist[cur];
+            egui::Frame::group(ui.style()).inner_margin(egui::Margin::same(10)).show(ui, |ui| {
+                ui.set_min_width(ui.available_width());
+                ui.horizontal_wrapped(|ui| {
+                    ui.label(RichText::new(k.label()).size(17.0).strong());
+                    ui.label(RichText::new(format!("{} · {}", r.device, r.detail)).weak());
+                });
+                ui.label(RichText::new(format!("{}{}", r.label(), if cur == latest { "" } else { " (an earlier result)" })).weak());
+                ui.horizontal(|ui| {
+                    ui.label("Compare with");
+                    let text = base.map_or_else(|| "nothing (no earlier result)".to_string(), |b| hist[b].label());
+                    egui::ComboBox::from_id_salt(("bench-compare", k)).selected_text(text).width(320.0).show_ui(ui, |ui| {
+                        for &i in mine.iter().rev().filter(|&&i| i != cur) {
+                            if ui.selectable_label(Some(i) == base, hist[i].label()).clicked() {
+                                self.compare.insert(k, i);
+                            }
+                        }
+                    });
+                });
+                let b = base.map(|b| &hist[b]);
+                if let Some(b) = b
+                    && b.version != r.version
+                {
+                    ui.label(RichText::new(format!("Measured with PC Info {} and {}: the figures may not compare.", b.version, r.version)).color(Color32::from_rgb(240, 180, 60)));
+                }
+                if let Some(b) = b
+                    && b.device != r.device
+                {
+                    ui.label(RichText::new(format!("Different device: {}", b.device)).weak());
+                }
+                ui.add_space(4.0);
+                egui::Grid::new(("bench-result", k)).num_columns(4).striped(true).spacing([24.0, 4.0]).show(ui, |ui| {
+                    for h in ["", "This result", "Compared with", "Change"] {
+                        ui.label(RichText::new(h).weak());
+                    }
+                    ui.end_row();
+                    for (n, m) in r.metrics.iter().enumerate() {
+                        let main = n == 0 || (k == Kind::Cpu && n < 2);
+                        ui.label(if main { RichText::new(&m.name).strong() } else { RichText::new(&m.name) });
+                        ui.label(if main { RichText::new(m.text()).strong() } else { RichText::new(m.text()) });
+                        match b.and_then(|b| b.metrics.iter().find(|x| x.name == m.name)) {
+                            Some(o) => {
+                                ui.label(o.text());
+                                ui.label(change(m.value, o.value, m.higher));
+                            }
+                            None => {
+                                ui.label("—");
+                                ui.label("");
+                            }
+                        }
+                        ui.end_row();
+                    }
+                });
+            });
+            ui.add_space(6.0);
+        }
+    }
+
+    fn history_list(&mut self, ui: &mut Ui) {
+        let hist = self.history.as_ref().map(|h| h.1.clone()).unwrap_or_default();
+        egui::CollapsingHeader::new(format!("History ({} results)", hist.len())).default_open(false).show(ui, |ui| {
+            if hist.is_empty() {
+                ui.label(RichText::new("No results yet.").weak());
+                return;
+            }
+            let clear = if self.clear_armed { "Click again to delete every result" } else { "Clear history" };
+            if ui.button(clear).clicked() {
+                if self.clear_armed {
+                    bench::clear_history();
+                    self.history = None;
+                    self.shown.clear();
+                    self.compare.clear();
+                }
+                self.clear_armed = !self.clear_armed;
+            }
+            let mut remove = None;
+            egui::Grid::new("bench-history").num_columns(6).striped(true).spacing([16.0, 4.0]).show(ui, |ui| {
+                for h in ["When", "What", "Device", "Result", "GPU preset", ""] {
+                    ui.label(RichText::new(h).weak());
+                }
+                ui.end_row();
+                for (i, r) in hist.iter().enumerate().rev() {
+                    ui.label(&r.when);
+                    ui.label(r.kind.label());
+                    ui.label(&r.device);
+                    ui.label(r.main().map_or_else(String::new, |m| format!("{}: {}", m.name, m.text())));
+                    ui.label(r.gpu_preset.as_deref().unwrap_or("—"));
+                    ui.horizontal(|ui| {
+                        if ui.small_button("Show").on_hover_text("Show this result above").clicked() {
+                            self.shown.insert(r.kind, i);
+                            self.compare.remove(&r.kind);
+                        }
+                        if ui.small_button("Compare").on_hover_text("Compare the result above with this one").clicked() {
+                            self.compare.insert(r.kind, i);
+                        }
+                        if ui.small_button("Delete").clicked() {
+                            remove = Some(i);
+                        }
+                    });
+                    ui.end_row();
+                }
+            });
+            if let Some(i) = remove {
+                bench::remove_from_history(i);
+                self.history = None;
+                self.shown.clear();
+                self.compare.clear();
+            }
+        });
+    }
+}
+
+/// "+3.2 %", green when better, red when worse (changes under 3 % in grey: noise).
+fn change(now: f64, before: f64, higher: bool) -> RichText {
+    if before == 0.0 {
+        return RichText::new("");
+    }
+    let pct = (now - before) / before * 100.0;
+    let better = if higher { pct > 0.0 } else { pct < 0.0 };
+    let text = RichText::new(format!("{pct:+.1} %"));
+    if pct.abs() < 3.0 {
+        text.weak()
+    } else if better {
+        text.color(Color32::from_rgb(80, 200, 120)).strong()
+    } else {
+        text.color(Color32::from_rgb(240, 90, 90)).strong()
+    }
+}
