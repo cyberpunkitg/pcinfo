@@ -105,7 +105,7 @@ impl Gpu3dSettings {
     }
 }
 
-const SHADER: &str = r#"
+pub const SHADER: &str = r#"
 struct P { res: vec2<f32>, steps: u32, octaves: u32, view: u32, slot: u32, shadow: u32, fault: u32 }
 @group(0) @binding(0) var<uniform> p: P;
 @group(0) @binding(1) var raw_tex: texture_2d<u32>;

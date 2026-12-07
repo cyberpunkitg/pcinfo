@@ -45,6 +45,16 @@ delay of each cache level and the RAM), GPU (FP32 TFLOPS, video memory speed), a
 reads and writes, 1 and 32 at once). Results are kept with the GPU preset applied at the time and can be compared
 with any earlier result.
 
+**3D score** (Benchmarks tab, or `pcinfo --bench score`): points like a game benchmark, for comparing PCs. Graphics
+test 1 draws 16 384 rocks (about 17 million triangles, twice per frame: a shadow map and the picture) with soft sun
+shadows, 48 moving lights, HDR and glow; graphics test 2 is the ray-marched tunnel of the 3D stress test. Both render
+2560×1440 off screen (monitor and V-Sync do not matter) after a 3 s warm-up, along the same camera path each time,
+and the tab shows what they draw. The CPU test simulates a flock of 131 072 birds on every thread (neighbour search
+in a grid, like game physics) and checks that every round computes the same result. Graphics score = 50 × harmonic
+mean of the two frame rates, CPU score = 20 × steps per second, 3D score = their weighted harmonic mean (graphics
+80 %, CPU 20 %); points grow with speed. `PCINFO_BENCH_QUICK=1` runs it at 640×360 for about a second per test (for
+checking the code; not saved), `PCINFO_BENCH_SHOT=<folder>` saves the last picture of each graphics test as BMP.
+
 **If PC Info closes by itself**: it writes `%LOCALAPPDATA%\pcinfo\crash.log` (Rust panics with the place in the
 code; native crashes with the exception code and the DLL, e.g. a graphics driver) and shows where the file is;
 `%LOCALAPPDATA%\pcinfo\startup.log` lists the steps of the last start. If the GPU renderer (wgpu: Direct3D 12 /

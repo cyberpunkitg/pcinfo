@@ -39,12 +39,14 @@ pub struct BenchUi {
     compare: HashMap<Kind, usize>,
     drives: (Instant, Vec<Drive>),
     clear_armed: bool,
+    /// What a graphics test is drawing, as a texture, and which picture it is.
+    preview: Option<(u64, egui::TextureHandle)>,
 }
 
 impl BenchUi {
     pub fn new() -> Self {
         let s = saved_path().and_then(|p| std::fs::read_to_string(p).ok()).and_then(|t| serde_json::from_str(&t).ok()).unwrap_or_default();
-        BenchUi { s, progress: None, history: None, shown: HashMap::new(), compare: HashMap::new(), drives: (Instant::now(), Vec::new()), clear_armed: false }
+        BenchUi { s, progress: None, history: None, shown: HashMap::new(), compare: HashMap::new(), drives: (Instant::now(), Vec::new()), clear_armed: false, preview: None }
     }
 
     fn save(&self) {
@@ -80,6 +82,9 @@ impl BenchUi {
             self.choices(ui, running);
             ui.add_space(8.0);
             self.controls(ui, running, stress_running);
+            if running {
+                self.live_picture(ui);
+            }
             ui.add_space(10.0);
             self.results(ui);
             ui.add_space(10.0);
@@ -155,6 +160,30 @@ impl BenchUi {
         }
     }
 
+    /// The picture a graphics test of the 3D score is drawing.
+    fn live_picture(&mut self, ui: &mut Ui) {
+        let Some(p) = &self.progress else { return };
+        let pic = p.preview.lock().unwrap().clone();
+        let Some(pic) = pic else {
+            self.preview = None;
+            return;
+        };
+        if self.preview.as_ref().is_none_or(|t| t.0 != pic.n) {
+            let img = egui::ColorImage::from_rgba_unmultiplied([pic.w, pic.h], &pic.rgba);
+            match &mut self.preview {
+                Some((n, t)) => {
+                    t.set(img, egui::TextureOptions::LINEAR);
+                    *n = pic.n;
+                }
+                None => self.preview = Some((pic.n, ui.ctx().load_texture("bench-preview", img, egui::TextureOptions::LINEAR))),
+            }
+        }
+        if let Some((_, t)) = &self.preview {
+            ui.add_space(6.0);
+            ui.add(egui::Image::new(&*t).fit_to_exact_size(egui::vec2(640.0, 360.0)).corner_radius(4.0));
+        }
+    }
+
     fn results(&mut self, ui: &mut Ui) {
         let hist = self.history.as_ref().map(|h| h.1.clone()).unwrap_or_default();
         for k in Kind::ALL {
@@ -193,6 +222,9 @@ impl BenchUi {
                 {
                     ui.label(RichText::new(format!("Different device: {}", b.device)).weak());
                 }
+                if k == Kind::Score {
+                    score_head(ui, r, b);
+                }
                 ui.add_space(4.0);
                 egui::Grid::new(("bench-result", k)).num_columns(4).striped(true).spacing([24.0, 4.0]).show(ui, |ui| {
                     for h in ["", "This result", "Compared with", "Change"] {
@@ -200,7 +232,7 @@ impl BenchUi {
                     }
                     ui.end_row();
                     for (n, m) in r.metrics.iter().enumerate() {
-                        let main = n == 0 || (k == Kind::Cpu && n < 2);
+                        let main = n == 0 || (k == Kind::Cpu && n < 2) || (k == Kind::Score && n < 3);
                         ui.label(if main { RichText::new(&m.name).strong() } else { RichText::new(&m.name) });
                         ui.label(if main { RichText::new(m.text()).strong() } else { RichText::new(m.text()) });
                         match b.and_then(|b| b.metrics.iter().find(|x| x.name == m.name)) {
@@ -273,6 +305,39 @@ impl BenchUi {
             }
         });
     }
+}
+
+/// The 3D score in big figures, and how the points are made.
+fn score_head(ui: &mut Ui, r: &BenchResult, b: Option<&BenchResult>) {
+    ui.add_space(6.0);
+    ui.horizontal(|ui| {
+        for (i, size) in [(0usize, 38.0), (1, 24.0), (2, 24.0)] {
+            let Some(m) = r.metrics.get(i) else { continue };
+            ui.vertical(|ui| {
+                ui.label(RichText::new(&m.name).weak());
+                let color = if i == 0 { Color32::from_rgb(90, 170, 255) } else { ui.visuals().strong_text_color() };
+                ui.label(RichText::new(bench::group(m.value)).size(size).strong().color(color));
+                if let Some(o) = b.and_then(|b| b.metrics.iter().find(|x| x.name == m.name)) {
+                    ui.label(change(m.value, o.value, true));
+                }
+            });
+            ui.add_space(36.0);
+        }
+    });
+    egui::CollapsingHeader::new("How the points are counted").id_salt("score-how").show(ui, |ui| {
+        ui.label(format!(
+            "Graphics score = {:.0} × the harmonic mean of the two graphics tests' frame rates (both drawn at 2560×1440 off screen). \
+             The harmonic mean is the average frame rate you would get if both tests drew the same number of frames, so the slower test counts more.\n\
+             CPU score = {:.0} × the simulation steps per second of the CPU test.\n\
+             3D score = the weighted harmonic mean of both, the graphics score counting {:.0} % and the CPU score {:.0} %: in games the graphics card decides most of the frame rate.\n\
+             Points grow with speed: twice the frame rate is twice the graphics score. The reference PC (Ryzen 7 9850X3D, Radeon RX 9070 XT, stock) scores about 10 000 in each. \
+             Scores compare between PCs measured with the same PC Info version.",
+            bench::score::GRAPHICS_K,
+            bench::score::CPU_K,
+            bench::score::GRAPHICS_WEIGHT * 100.0,
+            (1.0 - bench::score::GRAPHICS_WEIGHT) * 100.0
+        ));
+    });
 }
 
 /// "+3.2 %", green when better, red when worse (changes under 3 % in grey: noise).

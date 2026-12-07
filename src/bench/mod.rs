@@ -9,6 +9,9 @@ pub mod cpu;
 pub mod disk;
 pub mod gpu;
 pub mod mem;
+pub mod raster;
+pub mod score;
+pub mod sim;
 
 use serde::{Deserialize, Serialize};
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -22,10 +25,12 @@ pub enum Kind {
     Memory,
     Gpu,
     Disk,
+    /// Graphics tests and a CPU test turned into points.
+    Score,
 }
 
 impl Kind {
-    pub const ALL: [Kind; 4] = [Kind::Cpu, Kind::Memory, Kind::Gpu, Kind::Disk];
+    pub const ALL: [Kind; 5] = [Kind::Score, Kind::Cpu, Kind::Memory, Kind::Gpu, Kind::Disk];
 
     pub fn label(self) -> &'static str {
         match self {
@@ -33,6 +38,7 @@ impl Kind {
             Kind::Memory => "Memory",
             Kind::Gpu => "GPU",
             Kind::Disk => "Drive",
+            Kind::Score => "3D score",
         }
     }
 
@@ -42,6 +48,7 @@ impl Kind {
             Kind::Memory => "Read, write and copy speed of the RAM with every thread, and the delay of a random read from each cache level and the RAM. About 15 s.",
             Kind::Gpu => "Floating-point speed (FP32 multiply-add) and video memory speed, measured with compute shaders. About 10 s.",
             Kind::Disk => "Sequential and random (4 KB) reads and writes on a 1 GB test file that is deleted afterwards, past Windows' cache. About 30 s.",
+            Kind::Score => "Points like a game benchmark: two graphics tests at 2560×1440 and a CPU test (a flock simulation). About 1 min 15 s.",
         }
     }
 
@@ -52,6 +59,7 @@ impl Kind {
             Kind::Memory => 0,
             Kind::Gpu => 0,
             Kind::Disk => 0,
+            Kind::Score => 0,
         }
     }
 }
@@ -72,7 +80,10 @@ impl Metric {
     }
 
     pub fn text(&self) -> String {
-        let digits = if self.value >= 1000.0 || self.unit == "points" {
+        if self.unit == "points" {
+            return format!("{} points", group(self.value));
+        }
+        let digits = if self.value >= 1000.0 {
             0
         } else if self.value >= 100.0 {
             1
@@ -81,6 +92,19 @@ impl Metric {
         };
         format!("{:.digits$} {}", self.value, self.unit)
     }
+}
+
+/// A whole number with its thousands apart: 12 345.
+pub fn group(v: f64) -> String {
+    let s = format!("{:.0}", v.abs());
+    let mut out = String::new();
+    for (i, c) in s.chars().enumerate() {
+        if i > 0 && (s.len() - i) % 3 == 0 {
+            out.push(' ');
+        }
+        out.push(c);
+    }
+    if v < -0.5 { format!("-{out}") } else { out }
 }
 
 #[derive(Clone, Debug, Default, Serialize, Deserialize)]
@@ -127,6 +151,8 @@ pub struct Progress {
     pub errors: Mutex<Vec<String>>,
     /// Which benchmark of how many is running.
     step: Mutex<(usize, usize)>,
+    /// A small picture of what a graphics test is drawing.
+    pub preview: Mutex<Option<crate::stress::Preview>>,
 }
 
 impl Progress {
@@ -166,6 +192,7 @@ pub fn start(kinds: Vec<Kind>, drive: String) -> Arc<Progress> {
         results: Mutex::new(Vec::new()),
         errors: Mutex::new(Vec::new()),
         step: Mutex::new((0, kinds.len())),
+        preview: Mutex::new(None),
     });
     let q = p.clone();
     RUNNING.store(true, Ordering::Relaxed);
@@ -183,6 +210,7 @@ pub fn start(kinds: Vec<Kind>, drive: String) -> Arc<Progress> {
                 Kind::Memory => mem::run(&q),
                 Kind::Gpu => gpu::run(&q),
                 Kind::Disk => disk::run(&q, &drive),
+                Kind::Score => score::run(&q),
             }))
             .unwrap_or_else(|_| Err("the benchmark crashed".into()));
             match r {
@@ -198,7 +226,10 @@ pub fn start(kinds: Vec<Kind>, drive: String) -> Arc<Progress> {
                         version: env!("CARGO_PKG_VERSION").into(),
                         secs: t.elapsed().as_secs_f64(),
                     };
-                    add_to_history(&res);
+                    // Quick check runs (PCINFO_BENCH_QUICK) are not real results.
+                    if std::env::var_os("PCINFO_BENCH_QUICK").is_none() {
+                        add_to_history(&res);
+                    }
                     q.results.lock().unwrap().push(res);
                 }
                 Err(e) => q.errors.lock().unwrap().push(format!("{}: {e}", k.label())),
@@ -279,6 +310,7 @@ pub fn cli(args: &[String]) -> i32 {
             "cpu" => kinds.push(Kind::Cpu),
             "mem" | "memory" => kinds.push(Kind::Memory),
             "gpu" => kinds.push(Kind::Gpu),
+            "score" | "3d" => kinds.push(Kind::Score),
             d if d.starts_with("disk=") => {
                 kinds.push(Kind::Disk);
                 drive = format!("{}:\\", d[5..].trim_end_matches([':', '\\']).to_uppercase());
@@ -287,7 +319,7 @@ pub fn cli(args: &[String]) -> i32 {
         }
     }
     if kinds.is_empty() {
-        println!("usage: pcinfo --bench [cpu] [memory] [gpu] [disk=D]");
+        println!("usage: pcinfo --bench [score] [cpu] [memory] [gpu] [disk=D]");
         return 2;
     }
     let p = start(kinds, drive);

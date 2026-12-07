@@ -1,0 +1,430 @@
+//! The 3D score: two graphics tests and a CPU test, each measured as a rate, turned into
+//! points the way game benchmarks do it.
+//!
+//! - Graphics test 1 ([`super::raster`]): rasterised geometry with shadows and many lights.
+//! - Graphics test 2: ray marching (the 3D stress test's scene at a fixed load).
+//! - CPU test ([`super::sim`]): a flock simulation on every thread.
+//!
+//! Both graphics tests render 2560 × 1440 off screen, so the monitor and V-Sync do not
+//! matter, and run for a warm-up and then a fixed stretch of the same camera path.
+//!
+//! **How the points are made** (PC Info's own formula):
+//! - Graphics score = [`GRAPHICS_K`] × the harmonic mean of the two tests' frame rates.
+//!   The harmonic mean is what the average frame rate would be if both tests drew the same
+//!   number of frames, so a weak test pulls the score down as much as it slows a game.
+//! - CPU score = [`CPU_K`] × the CPU test's simulation steps per second.
+//! - Score = weighted harmonic mean of the two, the graphics score weighing
+//!   [`GRAPHICS_WEIGHT`]: in games the graphics card decides most of the frame rate.
+//!
+//! The constants are set so that the reference PC (Ryzen 7 9850X3D, Radeon RX 9070 XT,
+//! stock) scores about 10 000 in each. Points are proportional to speed: twice the frame
+//! rate is twice the graphics score.
+
+use super::{Measured, Metric, Progress};
+use crate::stress::gpu::{self as g, Bind};
+use eframe::wgpu;
+use std::collections::VecDeque;
+use std::sync::Arc;
+use std::sync::atomic::{AtomicU8, Ordering};
+use std::time::{Duration, Instant};
+
+pub const SIZE: (u32, u32) = (2560, 1440);
+pub const GRAPHICS_K: f64 = 50.0;
+pub const CPU_K: f64 = 20.0;
+pub const GRAPHICS_WEIGHT: f64 = 0.8;
+/// Warm-up before each graphics test is measured (clocks rise, shaders are compiled).
+const WARM: f64 = 3.0;
+/// Graphics test 2: one camera pass lasts this long.
+const MARCH_SECS: f64 = 15.0;
+
+pub fn graphics_score(fps1: f64, fps2: f64) -> f64 {
+    GRAPHICS_K * harmonic(&[(fps1, 1.0), (fps2, 1.0)])
+}
+
+pub fn cpu_score(steps_per_sec: f64) -> f64 {
+    CPU_K * steps_per_sec
+}
+
+pub fn total_score(graphics: f64, cpu: f64) -> f64 {
+    harmonic(&[(graphics, GRAPHICS_WEIGHT), (cpu, 1.0 - GRAPHICS_WEIGHT)])
+}
+
+/// Weighted harmonic mean of (value, weight).
+fn harmonic(v: &[(f64, f64)]) -> f64 {
+    let w: f64 = v.iter().map(|x| x.1).sum();
+    let inv: f64 = v.iter().map(|(x, wt)| wt / x.max(1e-9)).sum();
+    w / inv
+}
+
+// ---------------------------------------------------------------------------
+
+/// A 4×4 matrix, columns first (as WGSL reads it).
+#[derive(Clone, Copy)]
+pub struct Mat(pub [[f32; 4]; 4]);
+
+fn sub(a: [f32; 3], b: [f32; 3]) -> [f32; 3] {
+    [a[0] - b[0], a[1] - b[1], a[2] - b[2]]
+}
+fn dot(a: [f32; 3], b: [f32; 3]) -> f32 {
+    a[0] * b[0] + a[1] * b[1] + a[2] * b[2]
+}
+fn cross(a: [f32; 3], b: [f32; 3]) -> [f32; 3] {
+    [a[1] * b[2] - a[2] * b[1], a[2] * b[0] - a[0] * b[2], a[0] * b[1] - a[1] * b[0]]
+}
+fn norm(a: [f32; 3]) -> [f32; 3] {
+    let l = dot(a, a).sqrt().max(1e-9);
+    a.map(|v| v / l)
+}
+
+impl Mat {
+    /// Right-handed camera at `eye` looking at `target`.
+    pub fn look_at(eye: [f32; 3], target: [f32; 3], up: [f32; 3]) -> Mat {
+        let f = norm(sub(target, eye));
+        let s = norm(cross(f, up));
+        let u = cross(s, f);
+        Mat([[s[0], u[0], -f[0], 0.0], [s[1], u[1], -f[1], 0.0], [s[2], u[2], -f[2], 0.0], [-dot(s, eye), -dot(u, eye), dot(f, eye), 1.0]])
+    }
+
+    /// Perspective projection to wgpu's depth range 0..1 (`fovy` in radians).
+    pub fn perspective(fovy: f32, aspect: f32, near: f32, far: f32) -> Mat {
+        let f = 1.0 / (fovy / 2.0).tan();
+        Mat([[f / aspect, 0.0, 0.0, 0.0], [0.0, f, 0.0, 0.0], [0.0, 0.0, far / (near - far), -1.0], [0.0, 0.0, near * far / (near - far), 0.0]])
+    }
+
+    /// Orthographic projection to depth 0..1.
+    pub fn ortho(l: f32, r: f32, b: f32, t: f32, n: f32, f: f32) -> Mat {
+        Mat([[2.0 / (r - l), 0.0, 0.0, 0.0], [0.0, 2.0 / (t - b), 0.0, 0.0], [0.0, 0.0, 1.0 / (n - f), 0.0], [(l + r) / (l - r), (t + b) / (b - t), n / (n - f), 1.0]])
+    }
+
+    pub fn mul(&self, o: &Mat) -> Mat {
+        let mut c = [[0.0f32; 4]; 4];
+        for (j, col) in c.iter_mut().enumerate() {
+            for (i, v) in col.iter_mut().enumerate() {
+                *v = (0..4).map(|k| self.0[k][i] * o.0[j][k]).sum();
+            }
+        }
+        Mat(c)
+    }
+
+    #[cfg(test)]
+    fn apply(&self, p: [f32; 3]) -> [f32; 4] {
+        let v = [p[0], p[1], p[2], 1.0];
+        let mut o = [0.0f32; 4];
+        for (i, x) in o.iter_mut().enumerate() {
+            *x = (0..4).map(|k| self.0[k][i] * v[k]).sum();
+        }
+        o
+    }
+}
+
+// ---------------------------------------------------------------------------
+
+const PW: u32 = 480;
+const PH: u32 = 270;
+
+const PREVIEW_SHADER: &str = r#"
+@group(0) @binding(0) var src: texture_2d<f32>;
+@group(0) @binding(1) var<storage, read_write> dst: array<u32>;
+@compute @workgroup_size(16, 16)
+fn main(@builtin(global_invocation_id) g: vec3<u32>) {
+    if (g.x >= 480u || g.y >= 270u) { return; }
+    let d = textureDimensions(src);
+    let c = textureLoad(src, vec2<i32>(i32(g.x * d.x / 480u), i32(g.y * d.y / 270u)), 0);
+    dst[g.y * 480u + g.x] = pack4x8unorm(c);
+}
+"#;
+
+/// The frame loop shared by the graphics tests: keeps at most two frames queued (as a game
+/// does), counts the frames of the measured stretch, and now and then copies a small
+/// picture for the Benchmarks tab without waiting for it.
+pub struct Frames<'a> {
+    pub size: (u32, u32),
+    p: &'a Progress,
+    /// The test's name, and its share of the whole run (start, length).
+    pub label: String,
+    pub span: (f32, f32),
+}
+
+/// 0 idle, 1 copy queued, 2 mapping requested, 3 ready to read.
+struct PreviewCopy {
+    pipe: wgpu::ComputePipeline,
+    bind: wgpu::BindGroup,
+    buf: wgpu::Buffer,
+    back: Arc<wgpu::Buffer>,
+    state: Arc<AtomicU8>,
+    last: Instant,
+}
+
+impl PreviewCopy {
+    fn new(gpu: &g::Gpu, src: &wgpu::TextureView) -> PreviewCopy {
+        let module = gpu.device.create_shader_module(wgpu::ShaderModuleDescriptor { label: Some("preview"), source: wgpu::ShaderSource::Wgsl(PREVIEW_SHADER.into()) });
+        let (bgl, layout) = gpu.layout(wgpu::ShaderStages::COMPUTE, &[Bind::TexF32, Bind::Storage]);
+        let size = (PW * PH * 4) as u64;
+        let buf = gpu.buffer("preview", size, wgpu::BufferUsages::STORAGE | wgpu::BufferUsages::COPY_SRC);
+        let back = Arc::new(gpu.buffer("preview readback", size, wgpu::BufferUsages::MAP_READ | wgpu::BufferUsages::COPY_DST));
+        let bind = gpu.bind(&bgl, &[wgpu::BindingResource::TextureView(src), buf.as_entire_binding()]);
+        PreviewCopy { pipe: gpu.compute(&layout, &module, "main"), bind, buf, back, state: Arc::new(AtomicU8::new(0)), last: Instant::now() - Duration::from_secs(1) }
+    }
+
+    fn record(&mut self, enc: &mut wgpu::CommandEncoder) {
+        if self.state.load(Ordering::Acquire) != 0 || self.last.elapsed() < Duration::from_millis(400) {
+            return;
+        }
+        {
+            let mut cp = enc.begin_compute_pass(&Default::default());
+            cp.set_pipeline(&self.pipe);
+            cp.set_bind_group(0, &self.bind, &[]);
+            cp.dispatch_workgroups(PW.div_ceil(16), PH.div_ceil(16), 1);
+        }
+        enc.copy_buffer_to_buffer(&self.buf, 0, &self.back, 0, (PW * PH * 4) as u64);
+        self.state.store(1, Ordering::Release);
+    }
+
+    fn submitted(&mut self) {
+        if self.state.load(Ordering::Acquire) == 1 {
+            self.state.store(2, Ordering::Release);
+            let s = self.state.clone();
+            self.back.map_async(wgpu::MapMode::Read, .., move |r| s.store(if r.is_ok() { 3 } else { 0 }, Ordering::Release));
+        }
+    }
+
+    fn collect(&mut self, p: &Progress) {
+        if self.state.load(Ordering::Acquire) != 3 {
+            return;
+        }
+        let rgba = self.back.get_mapped_range(..).map(|v| v.to_vec()).unwrap_or_default();
+        self.back.unmap();
+        self.state.store(0, Ordering::Release);
+        self.last = Instant::now();
+        if rgba.len() == (PW * PH * 4) as usize {
+            let mut pv = p.preview.lock().unwrap();
+            let n = pv.as_ref().map_or(0, |x| x.n) + 1;
+            *pv = Some(crate::stress::Preview { w: PW as usize, h: PH as usize, rgba, n });
+        }
+    }
+}
+
+impl<'a> Frames<'a> {
+    pub fn new(p: &'a Progress, size: (u32, u32)) -> Frames<'a> {
+        Frames { size, p, label: String::new(), span: (0.0, 1.0) }
+    }
+
+    /// Draws frames with `frame(encoder, seconds since start)` for `warm` + `secs` seconds;
+    /// returns the frame rate of the last `secs`. `picture` is what the preview shows.
+    pub fn run(&mut self, gpu: &g::Gpu, picture: &wgpu::TextureView, warm: f64, secs: f64, mut frame: impl FnMut(&mut wgpu::CommandEncoder, f64)) -> Result<f64, String> {
+        let mut preview = PreviewCopy::new(gpu, picture);
+        let t0 = Instant::now();
+        let mut queued: VecDeque<wgpu::SubmissionIndex> = VecDeque::new();
+        let mut measured: Option<(Instant, u64)> = None;
+        let mut shown = (Instant::now(), 0u64, 0.0f64);
+        let mut total = 0u64;
+        loop {
+            let t = t0.elapsed().as_secs_f64();
+            if t >= warm + secs || self.p.stopped() {
+                break;
+            }
+            if measured.is_none() && t >= warm {
+                gpu.wait();
+                queued.clear();
+                measured = Some((Instant::now(), 0));
+            }
+            let mut enc = gpu.device.create_command_encoder(&Default::default());
+            frame(&mut enc, t);
+            preview.record(&mut enc);
+            queued.push_back(gpu.queue.submit([enc.finish()]));
+            preview.submitted();
+            if queued.len() > 2 {
+                let idx = queued.pop_front().unwrap();
+                let _ = gpu.device.poll(wgpu::PollType::Wait { submission_index: Some(idx), timeout: None });
+            }
+            preview.collect(self.p);
+            if let Some(why) = gpu.lost() {
+                return Err(format!("the GPU stopped working ({why})"));
+            }
+            total += 1;
+            if let Some((_, n)) = &mut measured {
+                *n += 1;
+            }
+            let el = shown.0.elapsed().as_secs_f64();
+            if el >= 0.5 {
+                shown = (Instant::now(), total, (total - shown.1) as f64 / el);
+            }
+            let frac = (t / (warm + secs)) as f32;
+            let phase = if measured.is_some() { "" } else { " (warming up)" };
+            self.p.set(format!("{}: {:.0} fps{phase}", self.label, shown.2), self.span.0 + self.span.1 * frac);
+        }
+        gpu.wait();
+        // A copy may still wait to be read; let it go so the buffer is free.
+        if preview.state.load(Ordering::Acquire) == 3 {
+            preview.back.unmap();
+        }
+        if self.p.stopped() {
+            return Err("stopped".into());
+        }
+        let (start, n) = measured.ok_or("the test did not run")?;
+        Ok(n as f64 / start.elapsed().as_secs_f64())
+    }
+}
+
+/// Graphics test 2: the 3D stress test's ray-marched tunnel at Heavy load (160 steps, 3
+/// noise octaves, soft shadows and ambient occlusion), moving 8 views a second.
+fn march(gpu: &g::Gpu, frames: &mut Frames, warm: f64, secs: f64) -> Result<f64, String> {
+    let (width, height) = frames.size;
+    let target = |format, label| {
+        gpu.device
+            .create_texture(&wgpu::TextureDescriptor {
+                label: Some(label),
+                size: wgpu::Extent3d { width, height, depth_or_array_layers: 1 },
+                mip_level_count: 1,
+                sample_count: 1,
+                dimension: wgpu::TextureDimension::D2,
+                format,
+                usage: wgpu::TextureUsages::RENDER_ATTACHMENT | wgpu::TextureUsages::TEXTURE_BINDING,
+                view_formats: &[],
+            })
+            .create_view(&Default::default())
+    };
+    let color = target(wgpu::TextureFormat::Rgba8Unorm, "march color");
+    let raw = target(wgpu::TextureFormat::R32Uint, "march raw");
+    let module = gpu.device.create_shader_module(wgpu::ShaderModuleDescriptor { label: Some("march"), source: wgpu::ShaderSource::Wgsl(crate::stress::gpu3d::SHADER.into()) });
+    let (bgl, layout) = gpu.layout(wgpu::ShaderStages::VERTEX_FRAGMENT, &[Bind::Uniform]);
+    let state = |format| Some(wgpu::ColorTargetState { format, blend: None, write_mask: wgpu::ColorWrites::ALL });
+    let pipe = gpu.device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
+        label: Some("march"),
+        layout: Some(&layout),
+        vertex: wgpu::VertexState { module: &module, entry_point: Some("vs"), compilation_options: Default::default(), buffers: &[] },
+        primitive: Default::default(),
+        depth_stencil: None,
+        multisample: Default::default(),
+        fragment: Some(wgpu::FragmentState {
+            module: &module,
+            entry_point: Some("fs"),
+            compilation_options: Default::default(),
+            targets: &[state(wgpu::TextureFormat::Rgba8Unorm), state(wgpu::TextureFormat::R32Uint)],
+        }),
+        multiview_mask: None,
+        cache: None,
+    });
+    let params = gpu.buffer("march params", 32, wgpu::BufferUsages::UNIFORM | wgpu::BufferUsages::COPY_DST);
+    let bind = gpu.bind(&bgl, &[params.as_entire_binding()]);
+    let (steps, octaves, shadow) = (160u32, 3u32, 40u32);
+    frames.run(gpu, &color, warm, secs, |enc, t| {
+        let view = (t * 8.0) as u32;
+        let pr: [u32; 8] = [(width as f32).to_bits(), (height as f32).to_bits(), steps, octaves, view, 0, shadow, 0];
+        gpu.queue.write_buffer(&params, 0, &pr.iter().flat_map(|v| v.to_le_bytes()).collect::<Vec<u8>>());
+        let attach = |view| Some(wgpu::RenderPassColorAttachment { view, depth_slice: None, resolve_target: None, ops: wgpu::Operations { load: wgpu::LoadOp::Clear(wgpu::Color::BLACK), store: wgpu::StoreOp::Store } });
+        let mut rp = enc.begin_render_pass(&wgpu::RenderPassDescriptor {
+            label: Some("march"),
+            color_attachments: &[attach(&color), attach(&raw)],
+            depth_stencil_attachment: None,
+            timestamp_writes: None,
+            occlusion_query_set: None,
+            multiview_mask: None,
+        });
+        rp.set_pipeline(&pipe);
+        rp.set_bind_group(0, &bind, &[]);
+        rp.draw(0..3, 0..1);
+    })
+}
+
+/// `PCINFO_BENCH_SHOT=<folder>`: saves the last preview of each graphics test there as a
+/// BMP file, for checking what the tests draw.
+fn shot(p: &Progress, name: &str) {
+    let Some(dir) = std::env::var_os("PCINFO_BENCH_SHOT") else { return };
+    let Some(pic) = p.preview.lock().unwrap().clone() else { return };
+    let (w, h) = (pic.w, pic.h);
+    let row = (w * 3).div_ceil(4) * 4;
+    let size = 54 + row * h;
+    let mut f = Vec::with_capacity(size);
+    f.extend(b"BM");
+    for v in [size as u32, 0, 54, 40, w as u32, h as u32] {
+        f.extend(v.to_le_bytes());
+    }
+    f.extend(1u16.to_le_bytes());
+    f.extend(24u16.to_le_bytes());
+    for v in [0u32, (row * h) as u32, 2835, 2835, 0, 0] {
+        f.extend(v.to_le_bytes());
+    }
+    for y in (0..h).rev() {
+        for x in 0..w {
+            let i = (y * w + x) * 4;
+            f.extend([pic.rgba[i + 2], pic.rgba[i + 1], pic.rgba[i]]);
+        }
+        f.resize(f.len() + row - w * 3, 0);
+    }
+    let _ = std::fs::write(std::path::Path::new(&dir).join(format!("{name}.bmp")), f);
+}
+
+/// `PCINFO_BENCH_QUICK=1`: 640 × 360 and about a second per test, for checking the code.
+fn quick() -> bool {
+    std::env::var_os("PCINFO_BENCH_QUICK").is_some()
+}
+
+pub fn run(p: &Progress) -> Measured {
+    p.set("3D score: opening the GPU", 0.01);
+    let gpu = g::open()?;
+    let q = quick();
+    let size = if q { (640, 360) } else { SIZE };
+    let (warm, secs1, secs2) = if q { (0.5, 1.0, 1.0) } else { (WARM, super::raster::PERIOD, MARCH_SECS) };
+    let mut frames = Frames::new(p, size);
+
+    frames.label = "Graphics test 1 (geometry and lights)".into();
+    frames.span = (0.02, 0.40);
+    let fps1 = super::raster::run(&gpu, &mut frames, warm, secs1)?;
+    shot(p, "gt1");
+
+    frames.label = "Graphics test 2 (ray marching)".into();
+    frames.span = (0.42, 0.30);
+    let fps2 = march(&gpu, &mut frames, warm, secs2)?;
+    shot(p, "gt2");
+    let (gpu_name, backend) = (gpu.name.clone(), gpu.backend.clone());
+    drop(gpu);
+    *p.preview.lock().unwrap() = None;
+
+    p.set("CPU test (flock simulation)", 0.72);
+    let (steps, birds, threads) = super::sim::run(p, (0.72, 0.28), if q { 1.0 } else { super::sim::SECS })?;
+
+    let gs = graphics_score(fps1, fps2);
+    let cs = cpu_score(steps);
+    let metrics = vec![
+        Metric::new("3D score", total_score(gs, cs), "points", true),
+        Metric::new("Graphics score", gs, "points", true),
+        Metric::new("CPU score", cs, "points", true),
+        Metric::new("Graphics test 1: geometry, shadows, 48 lights", fps1, "fps", true),
+        Metric::new("Graphics test 2: ray marching", fps2, "fps", true),
+        Metric::new(format!("CPU test: {birds} birds, {threads} threads"), steps, "steps/s", true),
+    ];
+    Ok((format!("{} + {}", gpu_name.trim(), super::cpu_name()), format!("{}×{}, {backend}", size.0, size.1), metrics))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn scores() {
+        // Proportional to speed.
+        assert!((graphics_score(100.0, 100.0) - 100.0 * GRAPHICS_K).abs() < 1e-6);
+        assert!((graphics_score(200.0, 200.0) / graphics_score(100.0, 100.0) - 2.0).abs() < 1e-9);
+        // The harmonic mean leans to the slower test.
+        assert!((graphics_score(50.0, 150.0) - 75.0 * GRAPHICS_K).abs() < 1e-6);
+        assert!((total_score(10_000.0, 10_000.0) - 10_000.0).abs() < 1e-6);
+        assert!(total_score(10_000.0, 5_000.0) > total_score(5_000.0, 10_000.0));
+    }
+
+    #[test]
+    fn projection() {
+        // A point in front of the camera lands in the middle of the screen, depth in 0..1.
+        let vp = Mat::perspective(1.0, 16.0 / 9.0, 0.5, 700.0).mul(&Mat::look_at([0.0, 0.0, 10.0], [0.0; 3], [0.0, 1.0, 0.0]));
+        let c = vp.apply([0.0, 0.0, 0.0]);
+        assert!(c[0].abs() < 1e-5 && c[1].abs() < 1e-5);
+        let z = c[2] / c[3];
+        assert!(z > 0.0 && z < 1.0);
+        // Near plane maps to 0, far to 1.
+        let n = vp.apply([0.0, 0.0, 9.5]);
+        assert!((n[2] / n[3]).abs() < 1e-4);
+        let o = Mat::ortho(-10.0, 10.0, -10.0, 10.0, 1.0, 100.0).mul(&Mat::look_at([0.0, 50.0, 0.1], [0.0; 3], [0.0, 1.0, 0.0]));
+        let c = o.apply([5.0, 0.0, 0.0]);
+        assert!((c[0] - 0.5).abs() < 1e-3 && c[2] > 0.0 && c[2] < 1.0);
+    }
+}
