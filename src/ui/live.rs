@@ -20,7 +20,7 @@ pub fn cpu_cores(ui: &mut Ui, store: &Shared, topo: &Topology) {
         }
         ui.end_row();
         for (n, threads) in topo.cores.iter().enumerate() {
-            ui.label(RichText::new(format!("Core {n}")).strong());
+            ui.label(RichText::new(topo.label(n)).strong());
             ui.label(threads.iter().map(|t| t.to_string()).collect::<Vec<_>>().join(", "));
             let clocks: Vec<String> = threads
                 .iter()

@@ -1300,7 +1300,7 @@ fn core_map(ui: &mut Ui, snap: &[Sensor], run: Option<&Run>, topo: &Topology) {
         let k = (load / 100.0).clamp(0.0, 1.0) as f32;
         let fill = if errors > 0 { Color32::from_rgb(200, 50, 50) } else { Color32::from_rgb((40.0 + 20.0 * k) as u8, (60.0 + 120.0 * k) as u8, (70.0 + 30.0 * k) as u8) };
         ui.painter().rect_filled(rect, 2.0, fill);
-        resp.on_hover_text(format!("Core {c}: load {load:.0} %, clock {clock:.0} MHz{}", if errors > 0 { format!(", {errors} errors") } else { String::new() }));
+        resp.on_hover_text(format!("{}: load {load:.0} %, clock {clock:.0} MHz{}", topo.label(c), if errors > 0 { format!(", {errors} errors") } else { String::new() }));
     }
 }
 
@@ -1357,7 +1357,7 @@ fn thread_grid(ui: &mut Ui, run: &Run, slots: std::ops::Range<usize>, snap: &[Se
     let size = vec2(92.0, 40.0);
     egui::Grid::new("stress-threads").num_columns(2).spacing([10.0, 4.0]).show(ui, |ui| {
         for (c, threads) in topo.cores.iter().enumerate() {
-            ui.label(format!("Core {c}"));
+            ui.label(topo.label(c));
             ui.horizontal(|ui| {
                 for &t in threads {
                     let w = run.workers[slots.clone()].iter().find(|w| w.cpu == t);

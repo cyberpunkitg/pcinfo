@@ -207,15 +207,24 @@ fn mandel(w: usize, h: usize, max: u32) -> u64 {
 }
 
 /// Runs kernel `k` on `threads` threads for SECS; returns units per second (all threads).
+/// One thread runs on the performance cores of a hybrid CPU (Intel 12th generation and
+/// newer): left to Windows it could land on an efficient core and score far lower.
 fn rate(data: &mut [Data], k: usize, p: &Progress) -> f64 {
     let barrier = Barrier::new(data.len());
+    let p_cores = if data.len() == 1 {
+        let topo = crate::collect::cpu::topology();
+        if topo.hybrid() { topo.performance_threads() } else { Vec::new() }
+    } else {
+        Vec::new()
+    };
     let start = std::sync::OnceLock::new();
     let counts: Vec<(u64, f64)> = std::thread::scope(|sc| {
         let handles: Vec<_> = data
             .iter_mut()
             .map(|d| {
-                let (barrier, start) = (&barrier, &start);
+                let (barrier, start, p_cores) = (&barrier, &start, &p_cores);
                 sc.spawn(move || {
+                    crate::stress::keep_on(p_cores);
                     // Warm-up: clocks rise, caches fill.
                     let t = Instant::now();
                     while t.elapsed() < Duration::from_millis(250) {

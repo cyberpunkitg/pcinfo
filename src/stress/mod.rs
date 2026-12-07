@@ -476,6 +476,20 @@ pub fn pin_to(cpu: u32) {
     }
 }
 
+/// Keeps the calling thread on the given logical processors (those of the first processor
+/// group among them): Windows still picks which one. Empty: nothing changes.
+pub fn keep_on(cpus: &[u32]) {
+    use windows::Win32::System::SystemInformation::GROUP_AFFINITY;
+    use windows::Win32::System::Threading::{GetCurrentThread, SetThreadGroupAffinity};
+    let Some(&first) = cpus.first() else { return };
+    let group = first / 64;
+    let mask = cpus.iter().filter(|&&c| c / 64 == group).fold(0usize, |m, &c| m | 1usize << (c % 64));
+    let ga = GROUP_AFFINITY { Mask: mask, Group: group as u16, Reserved: [0; 3] };
+    unsafe {
+        let _ = SetThreadGroupAffinity(GetCurrentThread(), &ga, None);
+    }
+}
+
 /// Lowers the calling thread's priority a step, so the window and the sensors stay smooth
 /// while every CPU thread is busy.
 pub fn below_normal() {

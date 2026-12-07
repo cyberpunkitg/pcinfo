@@ -2,13 +2,15 @@
 //! small verified modules and works with Memory integrity (HVCI) on. LibreHardwareMonitor,
 //! FanControl and others install it; PC Info only uses it when it is already there.
 //!
-//! Two modules (LGPL-2.1, from namazso/PawnIO.Modules 0.2.12) are embedded in the program:
+//! Three modules (LGPL-2.1, from namazso/PawnIO.Modules 0.2.12) are embedded in the program:
 //! - `AMDFamily17.bin`: the AMD memory controller registers (memory timings) and the CPU
 //!   temperature and energy counters. Only its read functions are called.
 //! - `RyzenSMU.bin`: the SMU's power-management table (core voltages, clocks, FCLK/UCLK/
 //!   MCLK, PPT/TDC/EDC). Only the table functions are called: find the table, ask the SMU
 //!   to refresh it, read it. They send the SMU the same "transfer table" messages every
 //!   monitoring tool uses; nothing is set.
+//! - `IntelMSR.bin`: Intel's thermal, power (RAPL) and performance-status MSRs. The module
+//!   can also write a few MSRs (power and turbo limits); PC Info only calls its read function.
 //!
 //! PawnIO only lets administrators open it, so this works when PC Info runs as administrator.
 
@@ -20,6 +22,7 @@ use windows::core::{HSTRING, s};
 
 static AMD_FAMILY17: &[u8] = include_bytes!("../assets/pawnio/AMDFamily17.bin");
 static RYZEN_SMU: &[u8] = include_bytes!("../assets/pawnio/RyzenSMU.bin");
+static INTEL_MSR: &[u8] = include_bytes!("../assets/pawnio/IntelMSR.bin");
 
 type OpenFn = unsafe extern "system" fn(*mut HANDLE) -> i32;
 type LoadFn = unsafe extern "system" fn(HANDLE, *const u8, usize) -> i32;
@@ -151,6 +154,87 @@ pub fn with_amd<T>(f: impl FnOnce(&Amd) -> T) -> Result<T, String> {
     }
 }
 
+/// An open PawnIO executor with the Intel MSR module loaded.
+pub struct Intel {
+    ex: Executor,
+}
+
+impl Intel {
+    fn open() -> Result<Intel, String> {
+        Executor::open(INTEL_MSR, "Intel").map(|ex| Intel { ex }).map_err(|e| if e.contains("did not load") { format!("{e}: not an Intel CPU?") } else { e })
+    }
+
+    /// Reads one of the MSRs the module allows (thermal status, energy counters...) on the
+    /// logical processor the calling thread runs on. Only the read function is ever called.
+    pub fn msr(&self, msr: u32) -> Result<u64, String> {
+        self.ex.call1(b"ioctl_read_msr\0", &[msr as u64])
+    }
+
+    /// The same on logical processor `cpu` (per-core MSRs: each core's temperature): the
+    /// calling thread moves there for the read and goes back to where it may run after.
+    pub fn msr_on(&self, cpu: u32, msr: u32) -> Result<u64, String> {
+        let _pin = Pin::to(cpu)?;
+        self.msr(msr)
+    }
+}
+
+/// The calling thread kept on one logical processor until dropped; then its earlier
+/// affinity is restored.
+struct Pin {
+    before: windows::Win32::System::SystemInformation::GROUP_AFFINITY,
+}
+
+impl Pin {
+    fn to(cpu: u32) -> Result<Pin, String> {
+        use windows::Win32::System::Kernel::PROCESSOR_NUMBER;
+        use windows::Win32::System::SystemInformation::GROUP_AFFINITY;
+        use windows::Win32::System::Threading::{GetCurrentProcessorNumberEx, GetCurrentThread, SetThreadGroupAffinity};
+        let ga = GROUP_AFFINITY { Mask: 1usize << (cpu % 64), Group: (cpu / 64) as u16, Reserved: [0; 3] };
+        let mut before = GROUP_AFFINITY::default();
+        unsafe {
+            if !SetThreadGroupAffinity(GetCurrentThread(), &ga, Some(&mut before)).as_bool() {
+                return Err(format!("cannot move to logical processor {cpu}"));
+            }
+            // Windows moves the thread at once; check, and give it one more chance.
+            let on = || {
+                let n: PROCESSOR_NUMBER = GetCurrentProcessorNumberEx();
+                n.Group as u32 * 64 + n.Number as u32 == cpu
+            };
+            if !on() {
+                std::thread::yield_now();
+            }
+            if !on() {
+                let _ = SetThreadGroupAffinity(GetCurrentThread(), &before, None);
+                return Err(format!("did not get onto logical processor {cpu}"));
+            }
+        }
+        Ok(Pin { before })
+    }
+}
+
+impl Drop for Pin {
+    fn drop(&mut self) {
+        use windows::Win32::System::Threading::{GetCurrentThread, SetThreadGroupAffinity};
+        unsafe {
+            let _ = SetThreadGroupAffinity(GetCurrentThread(), &self.before, None);
+        }
+    }
+}
+
+pub fn intel() -> &'static Mutex<Result<Intel, String>> {
+    static INTEL: OnceLock<Mutex<Result<Intel, String>>> = OnceLock::new();
+    INTEL.get_or_init(|| Mutex::new(Intel::open()))
+}
+
+/// Runs `f` with the Intel executor, or returns why it is not available.
+pub fn with_intel<T>(f: impl FnOnce(&Intel) -> T) -> Result<T, String> {
+    let g = intel().lock().unwrap_or_else(|e| e.into_inner());
+    match &*g {
+        Ok(a) => Ok(f(a)),
+        Err(e) => Err(e.clone()),
+    }
+}
+
 /// The RyzenSMU module: the SMU's power-management (PM) table.
 pub struct Smu {
     ex: Executor,
@@ -206,4 +290,39 @@ pub fn with_smu<T>(f: impl FnOnce(&Smu) -> T) -> Result<T, String> {
 /// Whether the PawnIO driver is installed (whatever the rights of this process).
 pub fn installed() -> bool {
     lib().is_ok()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::Pin;
+    use windows::Win32::System::Threading::GetCurrentProcessorNumberEx;
+
+    fn current() -> u32 {
+        let n = unsafe { GetCurrentProcessorNumberEx() };
+        n.Group as u32 * 64 + n.Number as u32
+    }
+
+    /// A per-core MSR read needs the thread on that core: check the move, and that the
+    /// thread may run anywhere again afterwards.
+    #[test]
+    fn pin_moves_and_restores() {
+        let n = std::thread::available_parallelism().map_or(1, |n| n.get()) as u32;
+        for cpu in [n - 1, 0, n / 2] {
+            let pin = Pin::to(cpu).expect("pin");
+            for _ in 0..100 {
+                assert_eq!(current(), cpu);
+                std::hint::black_box((0..1000).sum::<u32>());
+            }
+            drop(pin);
+        }
+        // Back to every processor: the thread is not stuck on the last one.
+        let mut seen = std::collections::HashSet::new();
+        let t = std::time::Instant::now();
+        while seen.len() < 2 && t.elapsed().as_millis() < 2000 && n > 1 {
+            seen.insert(current());
+            std::thread::yield_now();
+            std::thread::sleep(std::time::Duration::from_millis(1));
+        }
+        assert!(n == 1 || seen.len() >= 2, "the thread stayed on {seen:?}");
+    }
 }

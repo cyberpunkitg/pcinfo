@@ -1,7 +1,8 @@
 //! The processor behind one interface: live sensors, the memory timings its memory
 //! controller runs, and a register dump for `--hwtest`. AMD Ryzen is read through PawnIO
-//! (the AMDFamily17 module for registers, RyzenSMU for the SMU's table); any other CPU
-//! says what is not read yet. Load and clocks per core come for every CPU from Windows.
+//! (the AMDFamily17 module for registers, RyzenSMU for the SMU's table), Intel Core through
+//! PawnIO's IntelMSR module; any other CPU says what is not read. Load and clocks per core
+//! come for every CPU from Windows.
 
 use crate::hw::{self, Vendor};
 use crate::model::{Level, Section, Table};
@@ -26,7 +27,17 @@ pub trait CpuProvider: Send + Sync {
 pub fn get() -> Box<dyn CpuProvider> {
     match hw::cpu_vendor() {
         Vendor::Amd => Box::new(AmdCpu),
+        Vendor::Intel => Box::new(IntelCpu),
         v => Box::new(GenericCpu { vendor: v }),
+    }
+}
+
+/// What to say when PawnIO cannot be used for the CPU sensors.
+fn pawnio_note(e: &str) -> String {
+    if crate::pawnio::installed() {
+        format!("CPU temperature and power: {e}. Restart PC Info as administrator to see them.")
+    } else {
+        "CPU temperature and power need the free PawnIO driver (pawnio.eu) and PC Info running as administrator.".into()
     }
 }
 
@@ -55,8 +66,7 @@ impl CpuProvider for AmdCpu {
                     Err(e) => notes.push(format!("CPU voltages and clocks from the SMU are not shown: {e}.")),
                 }
             }
-            Err(e) if crate::pawnio::installed() => notes.push(format!("CPU temperature and power: {e}. Restart PC Info as administrator to see them.")),
-            Err(_) => notes.push("CPU temperature and power need the free PawnIO driver (pawnio.eu) and PC Info running as administrator.".into()),
+            Err(e) => notes.push(pawnio_note(&e)),
         }
         (sources, notes)
     }
@@ -170,8 +180,89 @@ fn smu_clocks() -> Option<(f64, f64, f64)> {
 
 // ---------------------------------------------------------------------------
 
-/// Any other CPU: nothing beyond what Windows reports (load, clocks, the ACPI thermal
-/// zone). Intel is next (PawnIO's IntelMSR module, stage 8 phase 3).
+/// Intel Core (2nd generation and newer): each core's temperature, the package temperature,
+/// package / cores / graphics power and the requested core voltage, through PawnIO's
+/// IntelMSR module ([`crate::sensors::intel`]). Memory timings are not read yet.
+pub struct IntelCpu;
+
+/// The MSRs `--hwtest` dumps: the module's read list without the overclocking and voltage
+/// regulator mailboxes (0x150, 0x607, 0x608), which hold the last command, not data.
+const INTEL_DUMP: [u32; 34] = [
+    0x2A, 0x8B, 0xCE, 0xE7, 0xE8, 0x198, 0x19C, 0x1A2, 0x1A4, 0x1AD, 0x1B1, 0x601, 0x606, 0x610, 0x611, 0x613, 0x614, 0x618, 0x619, 0x61B, 0x61C, 0x620, 0x621, 0x638, 0x639, 0x63A, 0x63B, 0x640,
+    0x641, 0x642, 0x64D, 0x64F, 0x650, 0x6B1,
+];
+
+impl CpuProvider for IntelCpu {
+    fn library(&self) -> &'static str {
+        "PawnIO (Intel)"
+    }
+
+    fn sensors(&self) -> (Vec<Box<dyn Source>>, Vec<String>) {
+        // Opened here for the note; the readings come from a thread of their own, because a
+        // per-core read moves its thread onto each core in turn.
+        match crate::pawnio::with_intel(|_| ()) {
+            Ok(()) => {
+                let src = crate::sensors::background("sensors-intel-cpu", || crate::sensors::intel::IntelCpuSource::new().ok().map(|s| Box::new(s) as Box<dyn Source>));
+                (vec![src], Vec::new())
+            }
+            Err(e) => (Vec::new(), vec![pawnio_note(&e)]),
+        }
+    }
+
+    fn memory_timings(&self) -> Section {
+        let mut s = Section::new("Timings");
+        s.note("Reading the timings from an Intel memory controller is not done yet (planned: PawnIO's IntelMCHBAR module). The speed and the modules above come from Windows.");
+        s
+    }
+
+    fn hwtest(&self) -> String {
+        use crate::sensors::intel as i;
+        let topo = crate::collect::cpu::topology();
+        let mut o = format!("efficiency classes per core: {:?} (hybrid: {})\n", topo.efficiency, topo.hybrid());
+        let p0 = topo.performance_threads().first().copied().unwrap_or(0);
+        let r = crate::pawnio::with_intel(|a| {
+            let mut o = format!("msr reads on logical processor {p0}:\n");
+            let read = |m: u32| a.msr_on(p0, m);
+            for m in INTEL_DUMP {
+                o += &format!("msr {m:#05x} = {:?}\n", read(m).map(|v| format!("{v:#018x}")));
+            }
+            let tj = read(i::MSR_TEMPERATURE_TARGET).ok().and_then(i::tj_max);
+            o += &format!("TjMax: {tj:?}\n");
+            let tj = tj.unwrap_or(100.0);
+            o += &format!("package temperature: {:?}\n", read(i::IA32_PACKAGE_THERM_STATUS).map(|v| i::package_temp(v, tj)));
+            o += &format!("VID: {:?}\n", read(i::IA32_PERF_STATUS).ok().and_then(i::vid));
+            if let Ok(u) = read(i::MSR_RAPL_POWER_UNIT) {
+                o += &format!("RAPL units: {} J, {} W\n", i::energy_unit(u), i::power_unit(u));
+                if let Ok(l) = read(i::MSR_PKG_POWER_LIMIT) {
+                    o += &format!("PL1 / PL2 (MSR): {:?}\n", i::power_limits(l, i::power_unit(u)));
+                }
+            }
+            for (n, threads) in topo.cores.iter().enumerate() {
+                let Some(&lp) = threads.first() else { continue };
+                let therm = a.msr_on(lp, i::IA32_THERM_STATUS);
+                let perf = a.msr_on(lp, i::IA32_PERF_STATUS);
+                o += &format!(
+                    "{} (lp {lp}): therm {:?} = {:?} °C, perf status {:?} = VID {:?}\n",
+                    topo.label(n),
+                    therm.as_ref().map(|v| format!("{v:#x}")),
+                    therm.as_ref().ok().and_then(|&v| i::core_temp(v, tj)),
+                    perf.as_ref().map(|v| format!("{v:#x}")),
+                    perf.as_ref().ok().and_then(|&v| i::vid(v)),
+                );
+            }
+            o
+        });
+        match r {
+            Ok(s) => o += &s,
+            Err(e) => o += &format!("PawnIO: {e}\n"),
+        }
+        o
+    }
+}
+
+// ---------------------------------------------------------------------------
+
+/// Any other CPU: nothing beyond what Windows reports (load, clocks, the ACPI thermal zone).
 pub struct GenericCpu {
     vendor: Vendor,
 }
@@ -182,19 +273,12 @@ impl CpuProvider for GenericCpu {
     }
 
     fn sensors(&self) -> (Vec<Box<dyn Source>>, Vec<String>) {
-        let note = match self.vendor {
-            Vendor::Intel => "CPU temperature and power are read on AMD Ryzen so far; Intel support is planned.",
-            _ => "CPU temperature and power are not read on this processor.",
-        };
-        (Vec::new(), vec![note.into()])
+        (Vec::new(), vec!["CPU temperature and power are not read on this processor (AMD Ryzen and Intel Core only).".into()])
     }
 
     fn memory_timings(&self) -> Section {
         let mut s = Section::new("Timings");
-        s.note(match self.vendor {
-            Vendor::Intel => "Reading the timings from the memory controller works on AMD Ryzen 7000 / 9000 so far; Intel support is planned.",
-            _ => "Reading the timings from the memory controller works on AMD Ryzen 7000 / 9000 only.",
-        });
+        s.note("Reading the timings from the memory controller works on AMD Ryzen 7000 / 9000 only.");
         s
     }
 

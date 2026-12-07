@@ -341,6 +341,8 @@ impl SensorsUi {
         }
         let mut temps: Vec<Series> = l.get("cpu.temp").map(|s| Series { sensor: s, color: chart::CPU, fill: true }).into_iter().collect();
         temps.extend((0..8).filter_map(|n| l.get(&format!("cpu.temp.ccd{n}"))).map(|s| Series { sensor: s, color: chart::SECOND, fill: false }));
+        // Intel: the hottest core next to the package.
+        temps.extend(l.get("cpu.temp.cores").map(|s| Series { sensor: s, color: chart::SECOND, fill: false }));
         if !temps.is_empty() {
             ui.add_space(6.0);
             chart::labelled(ui, "Temperature", vec2(w, 110.0), &temps, now, win, Some(100.0));
@@ -362,7 +364,7 @@ impl SensorsUi {
             for row in 0..rows {
                 for (core, threads) in topo.cores.iter().enumerate() {
                     match threads.get(row) {
-                        Some(&t) => thread_cell(ui, l, t, core, cell, now, win),
+                        Some(&t) => thread_cell(ui, l, t, core, topo.kind(core), cell, now, win),
                         None => {
                             ui.allocate_exact_size(cell, Sense::hover());
                         }
@@ -822,7 +824,8 @@ fn heat_map(ui: &mut Ui, l: &Lookup, topo: &Topology) {
 }
 
 /// One thread's square on the CPU page: load chart with load and clock written on it.
-fn thread_cell(ui: &mut Ui, l: &Lookup, t: u32, core: usize, size: egui::Vec2, now: f64, win: f64) {
+/// `kind`: "P" / "E" on a hybrid CPU.
+fn thread_cell(ui: &mut Ui, l: &Lookup, t: u32, core: usize, kind: Option<&str>, size: egui::Vec2, now: f64, win: f64) {
     let Some(load) = l.get(&format!("cpu.load.{t}")) else {
         ui.allocate_exact_size(size, Sense::hover());
         return;
@@ -836,7 +839,12 @@ fn thread_cell(ui: &mut Ui, l: &Lookup, t: u32, core: usize, size: egui::Vec2, n
     let strong = ui.visuals().strong_text_color();
     // Wide cells: name left, clock right. Narrow ones: short name, clock on the line below.
     let wide = rect.width() >= 130.0;
-    let name = if wide { format!("Core {core} · T{t}") } else { format!("C{core} T{t}") };
+    let name = match (wide, kind) {
+        (true, Some(k)) => format!("Core {core} ({k}) · T{t}"),
+        (true, None) => format!("Core {core} · T{t}"),
+        (false, Some(k)) => format!("C{core}{} T{t}", k.replace(' ', "")),
+        (false, None) => format!("C{core} T{t}"),
+    };
     p.text(rect.left_top() + vec2(5.0, 3.0), Align2::LEFT_TOP, name, FontId::proportional(11.0), weak);
     p.text(rect.left_bottom() + vec2(5.0, -3.0), Align2::LEFT_BOTTOM, format!("{:.0}%", load.value), FontId::proportional(15.0), strong);
     if let Some(c) = l.v(&format!("cpu.clock.{t}")) {

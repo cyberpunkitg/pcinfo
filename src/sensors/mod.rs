@@ -4,6 +4,7 @@
 //! temperatures, memory status, AMD GPUs (ADLX), NVIDIA GPUs (NVML), AMD CPUs (PawnIO,
 //! SMU table). All GPU sources use the same sensor names, `gpu.<adapter name>.<key>`.
 
+pub mod intel;
 mod nvidia;
 mod pdh;
 pub mod smu;

@@ -10,8 +10,49 @@ use std::arch::x86_64::__cpuid;
 pub struct Topology {
     /// Logical processor indexes of each physical core (SMT siblings together).
     pub cores: Vec<Vec<u32>>,
+    /// Each core's efficiency class, as Windows reports it: on hybrid CPUs (Intel 12th
+    /// generation and newer) the performance cores have the higher class; elsewhere all 0.
+    pub efficiency: Vec<u8>,
     pub caches: Vec<Cache>,
     pub packages: usize,
+}
+
+impl Topology {
+    /// Cores of more than one kind (performance and efficient cores).
+    pub fn hybrid(&self) -> bool {
+        self.efficiency.iter().any(|&e| Some(&e) != self.efficiency.first())
+    }
+
+    /// "P", "E" or "LP E" for a core of a hybrid CPU: the highest class is P, the lowest of
+    /// three classes LP E (the low-power cores of Meteor Lake); None on other CPUs.
+    pub fn kind(&self, core: usize) -> Option<&'static str> {
+        if !self.hybrid() {
+            return None;
+        }
+        let e = *self.efficiency.get(core)?;
+        let max = self.efficiency.iter().copied().max()?;
+        let min = self.efficiency.iter().copied().min()?;
+        let classes = {
+            let mut v = self.efficiency.clone();
+            v.sort_unstable();
+            v.dedup();
+            v.len()
+        };
+        Some(if e == max { "P" } else if classes >= 3 && e == min { "LP E" } else { "E" })
+    }
+
+    /// "Core 3", or "Core 3 (P)" on a hybrid CPU.
+    pub fn label(&self, core: usize) -> String {
+        match self.kind(core) {
+            Some(k) => format!("Core {core} ({k})"),
+            None => format!("Core {core}"),
+        }
+    }
+
+    /// The logical processors of the performance cores (all of them on other CPUs).
+    pub fn performance_threads(&self) -> Vec<u32> {
+        self.cores.iter().enumerate().filter(|(i, _)| self.kind(*i).is_none_or(|k| k == "P")).flat_map(|(_, t)| t.iter().copied()).collect()
+    }
 }
 
 #[derive(Clone, Debug)]
@@ -55,7 +96,9 @@ pub fn topology() -> Topology {
             }
             match rel {
                 0 => {
-                    // PROCESSOR_RELATIONSHIP: GroupCount @30, GroupMask[] @32 (16 bytes each)
+                    // PROCESSOR_RELATIONSHIP: Flags @8, EfficiencyClass @9, GroupCount @30,
+                    // GroupMask[] @32 (16 bytes each)
+                    t.efficiency.push(b[off + 9]);
                     let n = u16_at(off + 30) as usize;
                     let mut threads = Vec::new();
                     for g in 0..n {
@@ -141,6 +184,38 @@ fn amd_codename(family: u32, model: u32) -> Option<&'static str> {
     })
 }
 
+/// Intel family 6 models (CPUID), the client lines first. Some models span two
+/// generations (Kaby Lake and Coffee Lake share 8Eh and 9Eh), so those name both.
+fn intel_codename(family: u32, model: u32) -> Option<&'static str> {
+    if family != 6 {
+        return None;
+    }
+    Some(match model {
+        0xCC => "Panther Lake (hybrid)",
+        0xC6 => "Arrow Lake-S (hybrid)",
+        0xC5 | 0xB5 => "Arrow Lake (mobile, hybrid)",
+        0xBD => "Lunar Lake (hybrid)",
+        0xAA | 0xAC => "Meteor Lake (hybrid)",
+        0xB7 | 0xBF => "Raptor Lake-S (hybrid)",
+        0xBA => "Raptor Lake (mobile, hybrid)",
+        0x97 => "Alder Lake-S (hybrid)",
+        0x9A => "Alder Lake (mobile, hybrid)",
+        0xBE => "Alder Lake-N",
+        0xA7 => "Rocket Lake",
+        0x8C | 0x8D => "Tiger Lake",
+        0xA5 | 0xA6 => "Comet Lake",
+        0x7D | 0x7E => "Ice Lake",
+        0x9E => "Coffee Lake / Kaby Lake",
+        0x8E => "Kaby Lake / Coffee Lake / Whiskey Lake (mobile)",
+        0x5E | 0x4E => "Skylake",
+        0x3D | 0x47 => "Broadwell",
+        0x3C | 0x45 | 0x46 => "Haswell",
+        0x3A => "Ivy Bridge",
+        0x2A => "Sandy Bridge",
+        _ => return None,
+    })
+}
+
 pub fn collect() -> Vec<Section> {
     let id = cpuid();
     let con = w::connect("ROOT\\CIMV2");
@@ -154,11 +229,12 @@ pub fn collect() -> Vec<Section> {
     let mut ident = Section::new("Processor");
     ident.kv("Name", name.clone());
     ident.kv("Vendor", id.vendor.clone());
-    if id.vendor == "AuthenticAMD"
-        && let Some(c) = amd_codename(id.family, id.model)
-    {
-        ident.kv("Codename", c);
-    }
+    let codename = match id.vendor.as_str() {
+        "AuthenticAMD" => amd_codename(id.family, id.model),
+        "GenuineIntel" => intel_codename(id.family, id.model),
+        _ => None,
+    };
+    ident.kv_opt("Codename", codename);
     ident.kv("Family / model / stepping", format!("{:X}h / {:X}h / {:X}h", id.family, id.model, id.stepping));
     ident.kv_opt("Socket", w::s(&p, "SocketDesignation"));
     ident.kv_opt("Base clock", w::u64v(&p, "MaxClockSpeed").map(|m| format!("{m} MHz")));
@@ -181,6 +257,22 @@ pub fn collect() -> Vec<Section> {
     let smt = topo.cores.iter().any(|c| c.len() > 1);
     let threads: usize = topo.cores.iter().map(|c| c.len()).sum();
     layout.kv("Cores / threads", format!("{} / {}", topo.cores.len(), threads));
+    if topo.hybrid() {
+        // Performance cores run the demanding threads; efficient cores (smaller, slower,
+        // without Hyper-Threading) take background work. Windows (Thread Director) decides.
+        for (kind, name, about) in [
+            ("P", "Performance cores (P)", "Big cores: highest clocks, Hyper-Threading. Games and single-thread work run here."),
+            ("E", "Efficient cores (E)", "Small cores: lower clocks and power, one thread each. Background and many-thread work."),
+            ("LP E", "Low-power efficient cores (LP E)", "In the SoC tile: very low power, for light work while the rest sleeps."),
+        ] {
+            let cores: Vec<u32> = (0..topo.cores.len()).filter(|&i| topo.kind(i) == Some(kind)).map(|i| i as u32).collect();
+            if cores.is_empty() {
+                continue;
+            }
+            let ths: Vec<u32> = cores.iter().flat_map(|&c| topo.cores[c as usize].iter().copied()).collect();
+            layout.kv_level(name, format!("{} (cores {}, threads {})", cores.len(), range_text(&cores), range_text(&ths)), Level::Normal, Some(about.into()));
+        }
+    }
     layout.kv("SMT (Hyper-Threading)", if smt { "On" } else { "Off" });
     let l3s: Vec<&Cache> = topo.caches.iter().filter(|c| c.level == 3).collect();
     if id.vendor == "AuthenticAMD" && !l3s.is_empty() {
@@ -342,4 +434,30 @@ fn instruction_sets() -> Vec<&'static str> {
     f!("movbe", "MOVBE");
     f!("cmpxchg16b", "CMPXCHG16B");
     v
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn hybrid_cores() {
+        // Core i5-12450H as Windows lists it: 4 P-cores with two threads (class 1), then 4
+        // E-cores (class 0).
+        let t = Topology { cores: vec![vec![0, 1], vec![2, 3], vec![4, 5], vec![6, 7], vec![8], vec![9], vec![10], vec![11]], efficiency: vec![1, 1, 1, 1, 0, 0, 0, 0], ..Default::default() };
+        assert!(t.hybrid());
+        assert_eq!(t.kind(0), Some("P"));
+        assert_eq!(t.kind(5), Some("E"));
+        assert_eq!(t.label(4), "Core 4 (E)");
+        assert_eq!(t.performance_threads(), vec![0, 1, 2, 3, 4, 5, 6, 7]);
+        // Three classes (Meteor Lake): the lowest are the low-power E-cores.
+        let m = Topology { cores: vec![vec![0], vec![1], vec![2]], efficiency: vec![2, 1, 0], ..Default::default() };
+        assert_eq!((m.kind(0), m.kind(1), m.kind(2)), (Some("P"), Some("E"), Some("LP E")));
+        // Not hybrid (Ryzen): no kinds, every thread counts as a performance thread.
+        let r = Topology { cores: vec![vec![0, 1], vec![2, 3]], efficiency: vec![0, 0], ..Default::default() };
+        assert!(!r.hybrid());
+        assert_eq!(r.label(1), "Core 1");
+        assert_eq!(r.performance_threads(), vec![0, 1, 2, 3]);
+        assert_eq!(intel_codename(6, 0x9A), Some("Alder Lake (mobile, hybrid)"));
+    }
 }

@@ -38,11 +38,12 @@ the DLL by name.
 
 ## PawnIO modules
 
-`assets/pawnio/AMDFamily17.bin` and `assets/pawnio/RyzenSMU.bin` are module blobs from
-[namazso/PawnIO.Modules](https://github.com/namazso/PawnIO.Modules) 0.2.12, LGPL-2.1-or-later (full text in
-`assets/pawnio/COPYING`). They are embedded unmodified and run by the PawnIO driver, which the user installs
-separately (pawnio.eu). PC Info calls only their read functions: SMN/MSR reads, and the SMU table functions
-(resolve, refresh, read). `SmbusPIIX4.bin` is kept for later and not embedded.
+`assets/pawnio/AMDFamily17.bin`, `assets/pawnio/RyzenSMU.bin` and `assets/pawnio/IntelMSR.bin` are module
+blobs from [namazso/PawnIO.Modules](https://github.com/namazso/PawnIO.Modules) 0.2.12, LGPL-2.1-or-later (full
+text in `assets/pawnio/COPYING`). They are embedded unmodified and run by the PawnIO driver, which the user
+installs separately (pawnio.eu). PC Info calls only their read functions: SMN/MSR reads, and the SMU table
+functions (resolve, refresh, read); IntelMSR's write function is never called. `SmbusPIIX4.bin` is kept for later
+and not embedded.
 
 To comply with the LGPL, the module sources are available from the repository above, and the blobs can be
 replaced by rebuilding PC Info with other files at the same paths.
