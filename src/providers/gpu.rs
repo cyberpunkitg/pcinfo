@@ -26,6 +26,12 @@ pub trait GpuProvider: Send + Sync {
     /// there are none.
     fn telemetry(&self) -> Result<Box<dyn Source>, String>;
 
+    /// A note for the Sensors tab when the sensors work only part of the time (a laptop GPU
+    /// that is not woken just to read it).
+    fn telemetry_note(&self) -> Option<String> {
+        None
+    }
+
     /// What the vendor library adds to the GPU tab.
     fn info(&self) -> GpuInfo {
         GpuInfo::default()

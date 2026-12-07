@@ -40,7 +40,7 @@ impl GpuProvider for AmdGpu {
 
     fn telemetry(&self) -> Result<Box<dyn Source>, String> {
         let (idx, _) = self.adlx.as_ref().map_err(String::clone)?;
-        Ok(Box::new(crate::sensors::AdlxSource::new(*idx, self.gpu.name.clone())))
+        Ok(Box::new(crate::sensors::AdlxSource::new(*idx, self.gpu.name.clone(), self.gpu.integrated)))
     }
 
     fn info(&self) -> GpuInfo {
@@ -62,7 +62,8 @@ impl GpuProvider for AmdGpu {
         }
         driver.push(("ADLX in the driver", adlx::version().unwrap_or_else(|| "version not reported (only basic data is read)".into())));
         GpuInfo {
-            board: get("product_name"),
+            // Processor graphics report the BIOS's name there ("Rembrandt Generic VBIOS").
+            board: get("product_name").filter(|b| !b.contains("Generic VBIOS")),
             architecture: get("micro_architecture"),
             revision: get("revision_id"),
             kind: get("type"),

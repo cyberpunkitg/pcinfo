@@ -84,6 +84,16 @@ impl GpuProvider for NvidiaGpu {
         Ok(crate::sensors::background("sensors-nvidia", move || Some(Box::new(crate::sensors::NvidiaSource::new(gpu)) as Box<dyn Source>)))
     }
 
+    fn telemetry_note(&self) -> Option<String> {
+        // The same GPUs the sensor reads only while they are busy (NvidiaSource::new).
+        (self.gpu.can_sleep || crate::collect::is_laptop()).then(|| {
+            "temperature, power and clocks show only while the GPU is in use (a game or a 3D app). \
+             It sleeps to save battery the rest of the time, and PC Info does not wake it just to read it. \
+             Load and memory use come from Windows and always show."
+                .to_string()
+        })
+    }
+
     fn info(&self) -> GpuInfo {
         GpuInfo { sections: vec![self.details()], ..Default::default() }
     }

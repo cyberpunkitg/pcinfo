@@ -45,7 +45,7 @@ pub fn gpu_metrics(ui: &mut Ui, store: &Shared, gpu: &str) {
         return;
     }
     let order = [
-        "clock", "memclock", "temp", "hotspot", "memtemp", "intake", "tbp", "power",
+        "clock", "memclock", "temp", "hotspot", "memtemp", "intake", "tbp", "power", "apupower",
         "voltage", "fan", "fanduty", "load", "vram", "shared",
     ];
     egui::CollapsingHeader::new(RichText::new("Live").strong()).id_salt(("gpu-live", gpu)).default_open(true).show(ui, |ui| {

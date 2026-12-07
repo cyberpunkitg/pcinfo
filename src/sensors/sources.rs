@@ -30,6 +30,9 @@ pub fn create() -> (Vec<Box<dyn Source>>, Vec<String>) {
             Ok(s) => sources.push(s),
             Err(e) => notes.push(format!("{name}: {e}.")),
         }
+        if let Some(n) = p.telemetry_note() {
+            notes.push(format!("{name}: {n}"));
+        }
     }
     // CPU temperatures, power, voltages: the CPU's provider (AMD through PawnIO, ...).
     let cpu = crate::providers::cpu::get();
@@ -364,17 +367,19 @@ impl Source for DriveTempSource {
 
 // ---------------------------------------------------------------------------
 
-/// AMD GPU telemetry through ADLX: temperatures, power, clocks, fan, voltage.
-/// One AMD GPU's telemetry through ADLX (made by the AMD provider).
+/// One AMD GPU's telemetry through ADLX: temperatures, power, clocks, fan, voltage (made by
+/// the AMD provider).
 pub struct AdlxSource {
     idx: usize,
     /// Sensor group: the Windows adapter name, as the other GPU sensors use.
     name: String,
+    /// Built into the processor: the driver's "GPU power" is then the whole processor's.
+    integrated: bool,
 }
 
 impl AdlxSource {
-    pub fn new(idx: usize, name: String) -> Self {
-        AdlxSource { idx, name }
+    pub fn new(idx: usize, name: String, integrated: bool) -> Self {
+        AdlxSource { idx, name, integrated }
     }
 }
 
@@ -392,7 +397,14 @@ impl Source for AdlxSource {
             put("hotspot", "Hotspot (junction)", Unit::Celsius, m.hotspot_c);
             put("memtemp", "Memory temperature", Unit::Celsius, m.mem_temp_c);
             put("intake", "Intake temperature", Unit::Celsius, m.intake_c);
-            put("power", "GPU power (chip)", Unit::Watt, m.power_w);
+            // Processor graphics share one power reading with the CPU cores: a Radeon 660M
+            // at 400 MHz and no load read 11-15 W, the whole processor's power, not the
+            // GPU's. A key of its own keeps it out of "GPU power" in charts, limits and reports.
+            if self.integrated {
+                put("apupower", "Processor power (CPU + GPU)", Unit::Watt, m.power_w);
+            } else {
+                put("power", "GPU power (chip)", Unit::Watt, m.power_w);
+            }
             put("tbp", "Board power (total)", Unit::Watt, m.board_power_w);
             put("clock", "Core clock", Unit::MHz, m.clock_mhz);
             put("memclock", "Memory clock", Unit::MHz, m.vram_clock_mhz);
