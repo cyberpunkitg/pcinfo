@@ -217,57 +217,7 @@ fn nvtest() -> String {
 fn hwtest() -> String {
     let mut o = hw::describe();
     o += &nvtest();
-    let r = pawnio::with_amd(|a| {
-        let mut o = String::new();
-        for umc in [0x50000u32, 0x150000] {
-            for off in [0x200u32, 0x204, 0x208, 0x20C, 0x210, 0x214, 0x218, 0x220, 0x224, 0x228, 0x230, 0x260, 0x264, 0x2C0, 0xD6C] {
-                o += &format!("smn {:#08x} = {:?}
-", umc + off, a.smn(umc + off).map(|v| format!("{v:#010x}")));
-            }
-        }
-        for addr in [0x59800u32, 0x59954, 0x59958, 0x59b08, 0x59b0c, 0x59b10] {
-            o += &format!("smn {addr:#08x} = {:?}
-", a.smn(addr).map(|v| format!("{v:#010x}")));
-        }
-        for msr in [0xC0010299u32, 0xC001029B, 0xC0010064, 0xC0010293] {
-            o += &format!("msr {msr:#x} = {:?}
-", a.msr(msr).map(|v| format!("{v:#018x}")));
-        }
-        o += &format!("ddr5: {:?}
-", collect::memory::read_ddr5(&|x| a.smn(x).ok()));
-        o
-    });
-    match r {
-        Ok(s) => o += &s,
-        Err(e) => o += &format!("PawnIO: {e}
-"),
-    }
-    // The SMU's power-management table: every value with its position, then the sensors
-    // PC Info makes of it (for checking a layout against what other tools show).
-    let cores = collect::cpu::topology().cores.len();
-    match pawnio::with_smu(|s| (s.code_name, s.version, s.table(1024))) {
-        Ok((code, version, table)) => {
-            o += &format!("smu code name {code}, table version {version:#010x}\n");
-            match table {
-                Ok(t) => {
-                    if let Some(l) = sensors::smu::layout(version) {
-                        let mut rs = Vec::new();
-                        sensors::smu::readings(l, &t, cores, &mut rs);
-                        for r in rs {
-                            o += &format!("smu sensor {} = {} ({})\n", r.name, r.unit.format(r.value), r.id);
-                        }
-                    } else {
-                        o += "smu layout: not known\n";
-                    }
-                    for (i, v) in t.iter().enumerate() {
-                        o += &format!("pm[{i}] = {v}\n");
-                    }
-                }
-                Err(e) => o += &format!("smu table: {e}\n"),
-            }
-        }
-        Err(e) => o += &format!("smu: {e}\n"),
-    }
+    o += &providers::cpu::get().hwtest();
     let store = sensors::start(|| {});
     std::thread::sleep(std::time::Duration::from_millis(3500));
     let st = store.lock().unwrap();

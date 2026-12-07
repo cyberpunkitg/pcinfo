@@ -225,3 +225,16 @@ HybridDiscrete / RuntimePowerManagement) — это не будит видеок
 RuntimePowerManagement есть и у настольной RX 9070 XT, поэтому «засыпает» пишем только для HybridDiscrete. Узел PnP
 видеокарты ищется по `DEVPKEY_Gpu_Luid`; туда же переехали `power_state()` / `awake()`. Видно в `--dump`, `--hwtest`
 и на вкладке Overview (строка Type).
+
+## 11. Шаг 3 сделан (2026-12-07)
+
+`src/providers`: по трейту на компонент, реализация выбирается при запуске по тому, что нашёл `hw`.
+
+- `GpuProvider` (`gpu()`, `library()`, `telemetry()`): `AmdGpu` (ADLX; свой индекс в ADLX ищет по LUID),
+  `NvidiaGpu` (NVML в своём потоке, опрос только пока видеокарта не спит), `GenericGpu` (только счётчики Windows и
+  объяснение, чего нет). Датчики создаются по одному источнику на видеокарту.
+- `CpuProvider` (`sensors()`, `memory_timings()`, `hwtest()`): `AmdCpu` (PawnIO: SMN/MSR, таблица SMU, тайминги
+  DDR5) и `GenericCpu` (Intel и прочие: «пока не читается», без совета ставить PawnIO). Вкладка Memory, датчики и
+  `--hwtest` берут данные только у провайдера; `is_amd()` больше нигде не нужен.
+- `hw::gpus()` ищет узлы видеокарт только среди устройств класса Display (быстро), у `Gpu` есть адрес PCI.
+- На ПК с AMD имена датчиков, заметки и вкладки не изменились (проверено `--hwtest` и `--dump`).

@@ -7,4 +7,5 @@
 //! uses it does not care. A vendor whose library is missing still gets a provider: it
 //! answers with the reason ("not supported", "needs the driver"), the program carries on.
 
+pub mod cpu;
 pub mod gpu;

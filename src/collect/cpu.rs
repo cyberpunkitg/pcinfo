@@ -105,10 +105,6 @@ pub fn vendor() -> String {
     cpuid().vendor
 }
 
-pub fn is_amd() -> bool {
-    vendor() == "AuthenticAMD"
-}
-
 fn cpuid() -> CpuId {
     let r0 = __cpuid(0);
     let mut v = Vec::new();

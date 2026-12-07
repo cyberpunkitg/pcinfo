@@ -1,8 +1,9 @@
 //! Memory tab: the modules (from SMBIOS through WMI), how they run, and how Windows uses RAM.
 //!
-//! The timings the memory controller runs (tCL, tRCD... ) are read from the AMD memory
-//! controller's registers through PawnIO when it is installed and PC Info runs as
-//! administrator. The rated speed and CAS latency are also decoded from the part number.
+//! The timings the memory controller runs (tCL, tRCD... ) come from the CPU's provider
+//! ([`crate::providers::cpu`]): on AMD from the memory controller's registers through PawnIO
+//! ([`read_ddr5`] decodes them). The rated speed and CAS latency are also decoded from the
+//! part number.
 
 use super::overview::memory_type;
 use super::wmi_util::{self as w, Obj};
@@ -24,7 +25,7 @@ pub fn collect() -> Vec<Section> {
     );
     let arrays = w::query(&con, "SELECT MaxCapacityEx, MemoryDevices, MemoryErrorCorrection FROM Win32_PhysicalMemoryArray");
     let pagefiles = w::query(&con, "SELECT Name, AllocatedBaseSize, CurrentUsage, PeakUsage FROM Win32_PageFileUsage");
-    vec![summary(&mods, &arrays), modules(&mods), timings(), windows_usage(&pagefiles)]
+    vec![summary(&mods, &arrays), modules(&mods), crate::providers::cpu::get().memory_timings(), windows_usage(&pagefiles)]
 }
 
 /// "32 GB DDR5 at 6000 MT/s": one line about the RAM, for benchmark results.
@@ -404,60 +405,6 @@ pub fn read_ddr5(read: &dyn Fn(u32) -> Option<u32>) -> Option<Ddr5Timings> {
         (tt, "tWRRD", bits(t228, 3, 0)),
     ];
     Some(t)
-}
-
-/// FCLK, UCLK and MCLK (MHz) from the SMU's power-management table, when it can be read.
-fn smu_clocks() -> Option<(f64, f64, f64)> {
-    let version = crate::pawnio::with_smu(|s| s.version).ok()?;
-    let layout = crate::sensors::smu::layout(version)?;
-    let t = crate::pawnio::with_smu(|s| s.table(layout.floats)).ok()?.ok()?;
-    let mut rs = Vec::new();
-    crate::sensors::smu::readings(layout, &t, 0, &mut rs);
-    let get = |id: &str| rs.iter().find(|r| r.id == id).map(|r| r.value);
-    Some((get("cpu.fclk")?, get("cpu.uclk")?, get("cpu.mclk")?))
-}
-
-fn timings() -> Section {
-    let mut s = Section::new("Timings");
-    if !crate::collect::cpu::is_amd() {
-        s.note("Reading the timings from the memory controller works on AMD Ryzen 7000 / 9000 so far; Intel support is planned.");
-        return s;
-    }
-    let ddr5 = crate::pawnio::with_amd(|a| read_ddr5(&|addr| a.smn(addr).ok()));
-    match ddr5 {
-        Ok(Some(t)) if t.values.first().is_some_and(|v| v.2 > 0) => {
-            let ns = |clk: u32| clk as f64 * 2000.0 / t.mt_s;
-            s.note("Read from the CPU's memory controller (what the memory runs now), through PawnIO.");
-            s.kv("Speed", format!("{:.0} MT/s (memory clock {:.0} MHz)", t.mt_s, t.mt_s / 2.0));
-            s.kv("Command rate", if t.cmd2t { "2T" } else { "1T" });
-            s.kv("Gear Down Mode", if t.gear_down { "On" } else { "Off" });
-            if let Some((fclk, uclk, mclk)) = smu_clocks() {
-                let ratio = if (uclk - mclk).abs() < 1.0 { "UCLK = MCLK, 1:1" } else { "UCLK = MCLK / 2, 1:2" };
-                s.kv("Infinity Fabric (FCLK)", format!("{fclk:.0} MHz"));
-                s.kv("Memory controller (UCLK)", format!("{uclk:.0} MHz ({ratio})"));
-            }
-            let cl = t.values[0].2;
-            s.kv("First-word latency", format!("{:.2} ns (tCL {cl})", ns(cl)));
-            let mut table = Table::new(&["Group", "Timing", "Clocks", "Time"]);
-            for (g, name, v) in &t.values {
-                let time = if *v > 0 && !name.starts_with("tREFI") { format!("{:.1} ns", ns(*v)) } else if *v > 0 { format!("{:.2} µs", ns(*v) / 1000.0) } else { String::new() };
-                table.row(Level::Normal, vec![g.to_string(), name.to_string(), v.to_string(), time]);
-            }
-            s.table = Some(table);
-        }
-        Ok(_) => {
-            s.note("PawnIO is available but the memory controller did not answer as a DDR5 controller (only AMD Ryzen 7000/9000 with DDR5 is supported).");
-        }
-        Err(e) => {
-            let how = if crate::pawnio::installed() {
-                "Restart PC Info as administrator (button at the top) to read them."
-            } else {
-                "They can be read through the free PawnIO driver (pawnio.eu, also installed by FanControl and LibreHardwareMonitor): install it, then run PC Info as administrator."
-            };
-            s.note(format!("Memory timings (tCL, tRCD, tRP, tRAS...) come from the CPU's memory controller: {e}. {how}"));
-        }
-    }
-    s
 }
 
 #[cfg(test)]

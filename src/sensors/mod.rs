@@ -10,7 +10,7 @@ pub mod smu;
 mod sources;
 
 pub(crate) use nvidia::NvidiaSource;
-pub(crate) use sources::{AdlxSource, background};
+pub(crate) use sources::{AdlxSource, AmdCpuSource, background};
 
 use std::collections::{HashMap, VecDeque};
 use std::sync::{Arc, Mutex};

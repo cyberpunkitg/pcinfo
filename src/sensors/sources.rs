@@ -31,23 +31,12 @@ pub fn create() -> (Vec<Box<dyn Source>>, Vec<String>) {
             Err(e) => notes.push(format!("{name}: {e}.")),
         }
     }
-    crate::crash::step("sensors: CPU sensors (PawnIO)");
-    match AmdCpuSource::new() {
-        Ok(c) => {
-            sources.push(Box::new(c));
-            // The SMU table needs the same rights; only say why it is missing when the
-            // reason is not the one already given.
-            match super::smu::SmuSource::new(crate::collect::cpu::topology().cores.len()) {
-                Ok(s) => sources.push(Box::new(s)),
-                Err(e) => notes.push(format!("CPU voltages and clocks from the SMU are not shown: {e}.")),
-            }
-        }
-        Err(_) if !crate::collect::cpu::is_amd() => {
-            notes.push("CPU temperature and power are read on AMD Ryzen so far; Intel support is planned.".into())
-        }
-        Err(e) if crate::pawnio::installed() => notes.push(format!("CPU temperature and power: {e}. Restart PC Info as administrator to see them.")),
-        Err(_) => notes.push("CPU temperature and power need the free PawnIO driver (pawnio.eu) and PC Info running as administrator.".into()),
-    }
+    // CPU temperatures, power, voltages: the CPU's provider (AMD through PawnIO, ...).
+    let cpu = crate::providers::cpu::get();
+    crate::crash::step(&format!("sensors: CPU ({})", cpu.library()));
+    let (cpu_sources, cpu_notes) = cpu.sensors();
+    sources.extend(cpu_sources);
+    notes.extend(cpu_notes);
     crate::crash::step("sensors: ready");
     (sources, notes)
 }
@@ -437,14 +426,14 @@ pub fn ccd_temp(v: u32) -> Option<f64> {
     (v & 0x800 != 0).then(|| (v & 0x7FF) as f64 * 0.125 - 49.0)
 }
 
-struct AmdCpuSource {
+pub struct AmdCpuSource {
     energy_unit: f64,
     ccds: Vec<u32>,
     last: Option<(u32, std::time::Instant)>,
 }
 
 impl AmdCpuSource {
-    fn new() -> Result<Self, String> {
+    pub fn new() -> Result<Self, String> {
         crate::pawnio::with_amd(|a| {
             let unit = a.msr(MSR_PWR_UNIT)?;
             let energy_unit = 1.0 / (1u64 << ((unit >> 8) & 0x1F)) as f64;
