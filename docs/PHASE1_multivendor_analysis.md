@@ -215,3 +215,13 @@ Crash history, OS & Drivers, датчики Windows (загрузка и VRAM о
   итогам решим, нужен ли фильтр по нагрузке.
 
 Не проверено на железе: на этом ПК нет Nvidia. Проверка — на ноутбуке пользователя (RTX 3050 Laptop).
+
+## 10. Шаг 1 сделан (2026-12-07)
+
+`src/hw.rs`: производитель CPU (CPUID), все видеокарты из DXGI с производителем по PCI ID, встроенная или
+дискретная и засыпает ли она. Тип берётся у ядра графики Windows (`D3DKMTQueryAdapterInfo`, флаги HybridIntegrated /
+HybridDiscrete / RuntimePowerManagement) — это не будит видеокарту. Windows ставит эти флаги только на ноутбуках с
+двумя GPU; иначе — догадка (Intel с малой своей памятью; у AMD встроенные называются «... Graphics»). Флаг
+RuntimePowerManagement есть и у настольной RX 9070 XT, поэтому «засыпает» пишем только для HybridDiscrete. Узел PnP
+видеокарты ищется по `DEVPKEY_Gpu_Luid`; туда же переехали `power_state()` / `awake()`. Видно в `--dump`, `--hwtest`
+и на вкладке Overview (строка Type).

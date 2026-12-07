@@ -6,6 +6,7 @@ mod collect;
 mod crash;
 mod ddc;
 mod export;
+mod hw;
 mod model;
 mod nvml;
 mod sensors;
@@ -166,7 +167,7 @@ fn nvtest() -> String {
     }
     let states = |o: &mut String, when: &str| {
         for d in &nodes {
-            let s = nvml::power_state(d.devinst).map_or("unknown".into(), |s| format!("D{s}"));
+            let s = hw::power_state(d.devinst).map_or("unknown".into(), |s| format!("D{s}"));
             *o += &format!("nvidia power state {when}: {} at {:?} = {s}\n", d.name, d.addr);
         }
     };
@@ -194,7 +195,7 @@ fn nvtest() -> String {
     // Does the GPU fall asleep again, first with no questions, then while asked every
     // second (as a sensor would)? Each line: seconds, then each GPU's state.
     let line = |o: &mut String, label: &str, s: u64| {
-        let st: Vec<String> = nodes.iter().map(|d| nvml::power_state(d.devinst).map_or("?".into(), |s| format!("D{s}"))).collect();
+        let st: Vec<String> = nodes.iter().map(|d| hw::power_state(d.devinst).map_or("?".into(), |s| format!("D{s}"))).collect();
         *o += &format!("{label} {s:>2} s: {}\n", st.join(" "));
     };
     for s in 1..=20 {
@@ -213,7 +214,8 @@ fn nvtest() -> String {
 }
 
 fn hwtest() -> String {
-    let mut o = nvtest();
+    let mut o = hw::describe();
+    o += &nvtest();
     let r = pawnio::with_amd(|a| {
         let mut o = String::new();
         for umc in [0x50000u32, 0x150000] {
@@ -302,6 +304,7 @@ fn dump() {
         "display": collect::display::collect(),
     });
     println!("{}", serde_json::to_string_pretty(&report).unwrap());
+    print!("{}", hw::describe());
     match adlx::init() {
         Err(e) => println!("ADLX: {e}"),
         Ok(()) => {

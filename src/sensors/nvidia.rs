@@ -121,8 +121,8 @@ impl NvidiaSource {
 
     fn may_ask(&self, node: Option<u32>, luid: Option<&str>) -> bool {
         let awake = match node {
-            Some(d) => nvml::awake(d),
-            None => self.nodes.iter().any(|n| nvml::awake(n.devinst)),
+            Some(d) => crate::hw::awake(d),
+            None => self.nodes.iter().any(|n| crate::hw::awake(n.devinst)),
         };
         awake && self.gate.as_ref().is_none_or(|g| g.busy(luid))
     }

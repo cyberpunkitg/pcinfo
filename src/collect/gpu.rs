@@ -224,7 +224,7 @@ pub fn collect() -> Vec<Section> {
 fn nvidia_section(devs: &[pci::PciDevice], dev_idx: Option<usize>, a: &win::Adapter) -> Section {
     let mut s = Section::new("NVIDIA details (NVML)");
     if let Some(i) = dev_idx
-        && !nvml::awake(devs[i].devinst)
+        && !crate::hw::awake(devs[i].devinst)
     {
         s.note(
             "The GPU is asleep to save power (a laptop's NVIDIA GPU sleeps while nothing uses it). \

@@ -172,13 +172,14 @@ fn memory(con: &wmi::WMIConnection) -> Section {
 
 fn gpu(con: &wmi::WMIConnection) -> Section {
     let mut s = Section::new("Graphics");
-    let adapters = win::adapters();
+    let gpus = crate::hw::gpus();
     let vcs = w::query(con, "SELECT Name, DriverVersion, DriverDate, CurrentHorizontalResolution, CurrentVerticalResolution, CurrentRefreshRate, PNPDeviceID FROM Win32_VideoController");
     for vc in &vcs {
         let name = w::s(vc, "Name").unwrap_or_else(|| "GPU".into());
         let mut g = Section::new(name.clone());
-        if let Some(a) = adapters.iter().find(|a| !a.software && a.name.trim() == name.trim()) {
+        if let Some(a) = gpus.iter().find(|a| a.name.trim() == name.trim()) {
             g.kv("Vendor", format!("{} (PCI {:04X}:{:04X})", win::vendor_name(a.vendor_id), a.vendor_id, a.device_id));
+            g.kv("Type", if a.asleep() { format!("{} (asleep now)", a.kind()) } else { a.kind() });
             g.kv("Dedicated memory", fmt_bytes(a.dedicated_vram));
         }
         g.kv_opt("Driver version", w::s(vc, "DriverVersion"));

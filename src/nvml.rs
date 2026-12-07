@@ -8,7 +8,7 @@
 //!
 //! Laptops with switchable graphics (Optimus) let the NVIDIA GPU sleep (PCI power state
 //! D3) while nothing uses it, and any NVML call about the GPU wakes it up again. So the
-//! power state is read first from Windows ([`power_state`]), which does not touch the GPU,
+//! power state is read first from Windows ([`crate::hw::power_state`]), which does not touch the GPU,
 //! and NVML is started and asked only while the GPU is awake (D0).
 
 use std::ffi::{CStr, c_char, c_void};
@@ -159,7 +159,7 @@ pub fn installed() -> bool {
 }
 
 /// NVML, started on first use. **Starting NVML can wake a sleeping laptop GPU**: call this
-/// only after [`power_state`] said the GPU is awake.
+/// only after [`crate::hw::power_state`] said the GPU is awake.
 pub fn get() -> Result<&'static Nvml, String> {
     static NVML: OnceLock<Result<Nvml, String>> = OnceLock::new();
     NVML.get_or_init(|| {
@@ -354,20 +354,6 @@ pub fn reasons_text(bits: u64) -> String {
     ];
     let list: Vec<&str> = NAMES.iter().filter(|(b, _)| bits & b != 0).map(|(_, n)| *n).collect();
     if list.is_empty() { "nothing (full speed allowed)".into() } else { list.join(", ") }
-}
-
-/// PCI power state Windows last set for a device: 0 = D0 (on) ... 3 = D3 (asleep). Read from
-/// the PnP manager (`DEVPKEY_Device_PowerData`), so the device itself is not touched.
-pub fn power_state(devinst: u32) -> Option<u32> {
-    let raw = crate::collect::pci::prop_raw(devinst, &windows::Win32::Devices::Properties::DEVPKEY_Device_PowerData)?;
-    // CM_POWER_DATA: PD_Size (u32), PD_MostRecentPowerState (DEVICE_POWER_STATE: 1 = D0 ... 4 = D3).
-    let s = u32::from_le_bytes(raw.get(4..8)?.try_into().ok()?);
-    (1..=4).contains(&s).then(|| s - 1)
-}
-
-pub fn awake(devinst: u32) -> bool {
-    // Unknown counts as awake: better one query too many than no data at all.
-    power_state(devinst).is_none_or(|s| s == 0)
 }
 
 #[cfg(test)]
