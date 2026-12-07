@@ -90,17 +90,14 @@ pub fn describe(caps: &Kv) -> Option<(String, bool)> {
     ))
 }
 
-/// Records the current state of every AMD GPU when it differs from the last entry.
+/// Records the current state of every tunable GPU when it differs from the last entry.
 /// Read-only towards the driver; writes only the log file.
 pub fn record_observed() {
-    if adlx::init().is_err() {
-        return;
-    }
+    let Ok(tuners) = crate::tuning::tuners() else { return };
     let log = read();
-    for i in 0..adlx::gpu_count() {
-        let info = adlx::gpu_info(i);
-        let gpu = adlx::get(&info, "", "name").unwrap_or("AMD GPU").to_string();
-        let Some((state, stock)) = describe(&adlx::tuning_caps(i)) else { continue };
+    for t in tuners {
+        let gpu = t.name().to_string();
+        let Some((state, stock)) = t.caps().ok().and_then(|c| c.state) else { continue };
         // One line per start keeps "last seen" times close to the truth; skip only repeats
         // within the hour (several restarts of the app in a row).
         let recent = log.iter().rev().find(|e| e.gpu == gpu).is_some_and(|e| {

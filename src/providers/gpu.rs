@@ -9,6 +9,8 @@
 use crate::hw::{self, Vendor};
 use crate::model::Section;
 use crate::sensors::Source;
+use crate::tuning::GpuTuner;
+use std::sync::Arc;
 
 pub use super::amd_gpu::AmdGpu;
 pub use super::nvidia_gpu::NvidiaGpu;
@@ -43,6 +45,15 @@ pub trait GpuProvider: Send + Sync {
     /// What the vendor's driver reports about the displays this GPU drives.
     fn displays(&self) -> Vec<DriverDisplay> {
         Vec::new()
+    }
+
+    /// Manual tuning through the vendor's driver (clocks, voltage, power limit, fan), or why
+    /// there is none.
+    fn tuner(&self) -> Result<Arc<dyn GpuTuner>, String> {
+        Err(match self.gpu().vendor {
+            Vendor::Nvidia => "NVIDIA GPUs are not tuned yet (it would go through NVAPI)".to_string(),
+            v => format!("{} GPUs are not tuned yet", v.label()),
+        })
     }
 }
 

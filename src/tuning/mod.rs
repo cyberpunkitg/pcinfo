@@ -518,42 +518,23 @@ pub trait GpuTuner: Send + Sync {
     fn reset(&self) -> Result<(), String>;
 }
 
-pub struct AdlxTuner {
-    index: usize,
-    name: String,
-}
-
-impl GpuTuner for AdlxTuner {
-    fn name(&self) -> &str {
-        &self.name
-    }
-    fn caps(&self) -> Result<Caps, String> {
-        Caps::parse(&self.name, &adlx::tuning_caps(self.index))
-    }
-    fn apply(&self, s: &Settings) -> Result<(), String> {
-        let caps = self.caps()?;
-        let (clamped, _) = s.clamp(&caps);
-        if &clamped != s {
-            return Err("The driver's ranges changed since the confirmation. Nothing was changed; review the preset and apply again.".into());
-        }
-        adlx::tuning_apply(self.index, &clamped.tune_set(), true)
-    }
-    fn reset(&self) -> Result<(), String> {
-        adlx::tuning_reset(self.index)
-    }
-}
-
-/// Tunable GPUs in this PC.
+/// Tunable GPUs in this PC, from each GPU's provider; Err says why there is none.
 pub fn tuners() -> Result<Vec<Arc<dyn GpuTuner>>, String> {
-    adlx::init()?;
-    let list: Vec<Arc<dyn GpuTuner>> = (0..adlx::gpu_count())
-        .map(|i| {
-            let info = adlx::gpu_info(i);
-            let name = adlx::get(&info, "", "name").unwrap_or("AMD GPU").to_string();
-            Arc::new(AdlxTuner { index: i, name }) as Arc<dyn GpuTuner>
-        })
-        .collect();
-    if list.is_empty() { Err("No AMD GPU found through ADLX".into()) } else { Ok(list) }
+    let mut list = Vec::new();
+    let mut why = Vec::new();
+    for p in crate::providers::gpu::all() {
+        match p.tuner() {
+            Ok(t) => list.push(t),
+            Err(e) => why.push(format!("{}: {e}", p.gpu().name.trim())),
+        }
+    }
+    if !list.is_empty() {
+        Ok(list)
+    } else if why.is_empty() {
+        Err("no graphics card found".into())
+    } else {
+        Err(why.join("; "))
+    }
 }
 
 #[cfg(test)]
@@ -635,7 +616,7 @@ fan|zero_rpm|1";
         assert_eq!(out.vram_timing, None);
         assert_eq!(out.fan_curve, Some(vec![(30, 20), (50, 30), (63, 30), (76, 56), (100, 100)]));
         assert!(notes.len() >= 6, "{notes:?}");
-        // Clamping is idempotent: a clamped preset passes the check in AdlxTuner::apply.
+        // Clamping is idempotent: a clamped preset passes the check in the AMD tuner's apply.
         assert_eq!(out.clamp(&c).0, out);
         // Values equal to stock are dropped, so "stock" stays stock.
         let mut z = Settings::default();

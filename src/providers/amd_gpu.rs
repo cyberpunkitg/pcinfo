@@ -1,11 +1,14 @@
 //! AMD graphics through ADLX ([`crate::adlx`], AMD's driver library): sensors, the GPU
-//! tab's details, the real PCIe link, Smart Access Memory and the driver's tuning ranges.
+//! tab's details, the real PCIe link, Smart Access Memory, displays (FreeSync, DisplayPort
+//! link) and manual tuning.
 
 use super::gpu::{DpLink, DriverDisplay, GpuInfo, GpuProvider, PixelFormat, VendorBar, Vrr};
 use crate::adlx::{self, Kv};
 use crate::hw;
 use crate::model::{Level, Section};
 use crate::sensors::Source;
+use crate::tuning::{Caps, GpuTuner, Settings};
+use std::sync::Arc;
 
 pub struct AmdGpu {
     gpu: hw::Gpu,
@@ -86,6 +89,13 @@ impl GpuProvider for AmdGpu {
         Some(VendorBar { name: "AMD SAM", supported, enabled: supported && adlx::get(&caps, "sam", "enabled") == Some("1") })
     }
 
+    fn tuner(&self) -> Result<Arc<dyn GpuTuner>, String> {
+        let (index, info) = self.adlx.as_ref().map_err(String::clone)?;
+        // The name ADLX gives: saved presets and the crash guard find their GPU by it.
+        let name = adlx::get(info, "", "name").unwrap_or("AMD GPU").to_string();
+        Ok(Arc::new(AdlxTuner { index: *index, name }))
+    }
+
     fn displays(&self) -> Vec<DriverDisplay> {
         let Ok((_, info)) = &self.adlx else { return Vec::new() };
         let gpu_name = adlx::get(info, "", "name");
@@ -130,6 +140,36 @@ impl GpuProvider for AmdGpu {
                 }
             })
             .collect()
+    }
+}
+
+/// Tuning through ADLX: ranges and current values from the driver, writes through the shim,
+/// which checks every value against the driver's range again before changing anything.
+struct AdlxTuner {
+    index: usize,
+    name: String,
+}
+
+impl GpuTuner for AdlxTuner {
+    fn name(&self) -> &str {
+        &self.name
+    }
+
+    fn caps(&self) -> Result<Caps, String> {
+        Caps::parse(&self.name, &adlx::tuning_caps(self.index))
+    }
+
+    fn apply(&self, s: &Settings) -> Result<(), String> {
+        let caps = self.caps()?;
+        let (clamped, _) = s.clamp(&caps);
+        if &clamped != s {
+            return Err("The driver's ranges changed since the confirmation. Nothing was changed; review the preset and apply again.".into());
+        }
+        adlx::tuning_apply(self.index, &clamped.tune_set(), true)
+    }
+
+    fn reset(&self) -> Result<(), String> {
+        adlx::tuning_reset(self.index)
     }
 }
 

@@ -851,9 +851,7 @@ pub fn collect() -> Vec<Section> {
     );
     // Current GPU tuning next to GPU trouble.
     let gpu_trouble = incidents.iter().any(|i| i.kind == Kind::GpuTimeout && i.start >= month) || gpu_apps_recent > 0;
-    let current = (crate::adlx::init().is_ok() && crate::adlx::gpu_count() > 0)
-        .then(|| tuning_log::describe(&crate::adlx::tuning_caps(0)))
-        .flatten();
+    let current = crate::tuning::tuners().ok().and_then(|l| l.first()?.caps().ok()?.state);
     if let Some((state, stock)) = current {
         if gpu_trouble && !stock {
             sum.kv_level(
