@@ -86,8 +86,8 @@ pub struct App {
     processes_ui: processes::ProcessesUi,
     stress_ui: stress::StressUi,
     bench_ui: bench::BenchUi,
-    /// Closing the window hides it to the tray instead of exiting.
-    close_to_tray: bool,
+    /// Close to tray, start as administrator.
+    settings: Settings,
     /// Result of the last report export: message and the HTML file.
     export_msg: Option<(String, Option<std::path::PathBuf>)>,
     /// USB log generation the Peripherals tab was last collected at.
@@ -133,7 +133,7 @@ impl App {
             stress_ui: stress::StressUi::new(),
             bench_ui: bench::BenchUi::new(),
             export_msg: None,
-            close_to_tray: settings_read().close_to_tray,
+            settings: settings_read(),
             usb_gen: crate::usb_log::generation(),
         };
         crate::tray::start(
@@ -198,6 +198,8 @@ impl App {
                 ui.separator();
                 ui.label(RichText::new("Not running as administrator: some data is hidden.").weak());
                 if ui.button("Restart as administrator").clicked() && win::relaunch_as_admin() {
+                    // Exit for real, not to the tray.
+                    crate::tray::QUITTING.store(true, std::sync::atomic::Ordering::Relaxed);
                     ui.ctx().send_viewport_cmd(egui::ViewportCommand::Close);
                 }
             }
@@ -244,12 +246,16 @@ impl App {
         }
         ui.with_layout(egui::Layout::bottom_up(egui::Align::Min), |ui| {
             ui.add_space(6.0);
-            if ui
-                .checkbox(&mut self.close_to_tray, "Close to tray")
+            let tray = ui
+                .checkbox(&mut self.settings.close_to_tray, "Close to tray")
                 .on_hover_text("Closing the window keeps PC Info running in the notification area (USB log, GPU tuning crash protection). Exit from the tray icon's menu.")
-                .changed()
-            {
-                settings_write(&Settings { close_to_tray: self.close_to_tray });
+                .changed();
+            let admin = ui
+                .checkbox(&mut self.settings.start_as_admin, "Start as administrator")
+                .on_hover_text("PC Info asks for administrator rights (UAC) when it starts: memory timings, CPU sensors and disk health need them. Declining just starts it without them.")
+                .changed();
+            if tray || admin {
+                settings_write(&self.settings);
             }
         });
     }
@@ -386,7 +392,7 @@ impl App {
         self.display_ui.tick(ui.ctx());
         // Close button: hide to the tray when asked to (unless Exit was chosen in the tray menu).
         if ui.ctx().input(|i| i.viewport().close_requested()) {
-            if self.close_to_tray && !crate::tray::QUITTING.load(std::sync::atomic::Ordering::Relaxed) {
+            if self.settings.close_to_tray && !crate::tray::QUITTING.load(std::sync::atomic::Ordering::Relaxed) {
                 ui.ctx().send_viewport_cmd(egui::ViewportCommand::CancelClose);
                 crate::tray::hide_main();
             } else {
@@ -463,17 +469,33 @@ fn usb_log_section() -> crate::model::Section {
     s
 }
 
-#[derive(serde::Serialize, serde::Deserialize, Default)]
-struct Settings {
-    #[serde(default)]
-    close_to_tray: bool,
+/// `%LOCALAPPDATA%\pcinfo\settings.json`. Missing keys take the defaults below.
+#[derive(serde::Serialize, serde::Deserialize, Clone, Copy)]
+pub struct Settings {
+    /// The close button hides the window to the tray (Exit is in the tray menu).
+    #[serde(default = "yes")]
+    pub close_to_tray: bool,
+    /// Starting the window asks UAC for administrator rights (timings, CPU sensors, SMART
+    /// need them). Declining UAC just starts without them.
+    #[serde(default = "yes")]
+    pub start_as_admin: bool,
+}
+
+fn yes() -> bool {
+    true
+}
+
+impl Default for Settings {
+    fn default() -> Settings {
+        Settings { close_to_tray: true, start_as_admin: true }
+    }
 }
 
 fn settings_path() -> Option<std::path::PathBuf> {
     Some(std::path::PathBuf::from(std::env::var_os("LOCALAPPDATA")?).join("pcinfo").join("settings.json"))
 }
 
-fn settings_read() -> Settings {
+pub fn settings_read() -> Settings {
     settings_path().and_then(|p| std::fs::read_to_string(p).ok()).and_then(|t| serde_json::from_str(&t).ok()).unwrap_or_default()
 }
 

@@ -117,7 +117,11 @@ pub fn show_other_instance() -> bool {
                 let _ = windows::Win32::UI::WindowsAndMessaging::AllowSetForegroundWindow(pid);
             }
             bring_back(w);
-            return true;
+            // An elevated copy ignores a copy without rights (Windows UIPI): then this
+            // copy goes on, asks for rights itself and tries again from there.
+            if unsafe { IsWindowVisible(w) }.as_bool() {
+                return true;
+            }
         }
     }
     false

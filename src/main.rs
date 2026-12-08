@@ -98,6 +98,17 @@ fn main() -> eframe::Result {
     if std::env::var_os("PCINFO_RELAUNCHED").is_none() && tray::show_other_instance() {
         return Ok(());
     }
+    // Ask for administrator rights once at start (setting, on by default). If UAC is
+    // declined this copy goes on without them. Test copies (PCINFO_RELAUNCHED) and
+    // PCINFO_NO_ELEVATE=1 skip it.
+    if !win::is_admin()
+        && std::env::var_os("PCINFO_RELAUNCHED").is_none()
+        && std::env::var_os("PCINFO_NO_ELEVATE").is_none()
+        && ui::settings_read().start_as_admin
+        && win::relaunch_as_admin()
+    {
+        return Ok(());
+    }
     let mut options = eframe::NativeOptions {
         viewport: egui::ViewportBuilder::default()
             .with_title("PC Info")

@@ -169,12 +169,21 @@ pub fn is_admin() -> bool {
     unsafe { IsUserAnAdmin().as_bool() }
 }
 
-/// Starts a second, elevated copy of this program (UAC prompt). Returns true if it launched.
+/// Starts a second, elevated copy of this program (UAC prompt) with the same command-line
+/// arguments. Returns true if it launched; false if UAC was declined or it failed.
 pub fn relaunch_as_admin() -> bool {
     let Ok(exe) = std::env::current_exe() else { return false };
     let exe = HSTRING::from(exe.as_os_str());
-    let r = unsafe { ShellExecuteW(None, &HSTRING::from("runas"), &exe, PCWSTR::null(), PCWSTR::null(), SW_SHOWNORMAL) };
+    let args = HSTRING::from(quote_args(std::env::args().skip(1)));
+    let r = unsafe { ShellExecuteW(None, &HSTRING::from("runas"), &exe, &args, PCWSTR::null(), SW_SHOWNORMAL) };
     r.0 as isize > 32
+}
+
+/// Arguments joined into one Windows command line (quoted when they hold spaces or quotes).
+fn quote_args(args: impl Iterator<Item = String>) -> String {
+    args.map(|a| if a.is_empty() || a.contains([' ', '\t', '"']) { format!("\"{}\"", a.replace('"', "\\\"")) } else { a })
+        .collect::<Vec<_>>()
+        .join(" ")
 }
 
 pub fn vendor_name(id: u32) -> &'static str {

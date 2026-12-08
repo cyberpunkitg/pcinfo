@@ -59,6 +59,13 @@ speed. The reference PC (Ryzen 7 9850X3D, RX 9070 XT at −50 mV / +10 % power) 
 within 0.2 % from run to run. `PCINFO_BENCH_QUICK=1` runs it at 640×360 for about a second per test (for
 checking the code; not saved), `PCINFO_BENCH_SHOT=<folder>` saves the last picture of each graphics test as BMP.
 
+**Administrator rights and the tray**: the window asks for administrator rights (UAC) when it starts, because memory
+timings, CPU sensors and disk health need them; declining just starts it without them. The close button hides the
+window to the notification area (Exit is in the tray icon's menu), so the USB log and GPU tuning crash protection keep
+running. Both are checkboxes at the bottom of the tab list ("Start as administrator", "Close to tray"), saved in
+`%LOCALAPPDATA%\pcinfo\settings.json`; `PCINFO_NO_ELEVATE=1` skips the UAC question once. Command-line runs
+(`--dump`, `--hwtest`, `--stress`...) never ask.
+
 **If PC Info closes by itself**: it writes `%LOCALAPPDATA%\pcinfo\crash.log` (Rust panics with the place in the
 code; native crashes with the exception code and the DLL, e.g. a graphics driver) and shows where the file is;
 `%LOCALAPPDATA%\pcinfo\startup.log` lists the steps of the last start. If the GPU renderer (wgpu: Direct3D 12 /
