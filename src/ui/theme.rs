@@ -8,6 +8,12 @@ pub const BG: Color32 = Color32::from_rgb(0x0d, 0x0e, 0x11);
 pub const PANEL: Color32 = Color32::from_rgb(0x12, 0x13, 0x17);
 pub const CARD: Color32 = Color32::from_rgb(0x19, 0x1b, 0x21);
 pub const CARD_HI: Color32 = Color32::from_rgb(0x21, 0x24, 0x2b);
+/// Grid stripes inside a card.
+pub const STRIPE: Color32 = Color32::from_rgb(0x1e, 0x20, 0x27);
+/// Subsection header bars.
+pub const HEADER: Color32 = Color32::from_rgb(0x1f, 0x22, 0x29);
+/// The line beside an open subsection.
+pub const GUIDE: Color32 = Color32::from_rgb(0x4a, 0x2a, 0x30);
 pub const LINE: Color32 = Color32::from_rgb(0x2a, 0x2d, 0x35);
 pub const TEXT: Color32 = Color32::from_rgb(0xe8, 0xea, 0xee);
 pub const WEAK: Color32 = Color32::from_rgb(0x8c, 0x91, 0x9b);
