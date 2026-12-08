@@ -52,7 +52,7 @@ pub fn gpu_metrics(ui: &mut Ui, store: &Shared, gpu: &str) {
         "clock", "memclock", "temp", "hotspot", "memtemp", "intake", "tbp", "power", "apupower",
         "voltage", "fan", "fanduty", "load", "vram", "shared",
     ];
-    egui::CollapsingHeader::new(RichText::new("Live").strong()).id_salt(("gpu-live", gpu)).default_open(true).show(ui, |ui| {
+    super::theme::collapsing(ui, "Live", ("gpu-live", gpu), true, |ui| {
         egui::Grid::new(("gpu-live-grid", gpu)).num_columns(4).striped(true).spacing([24.0, 3.0]).show(ui, |ui| {
             for h in ["", "Now", "Min", "Max"] {
                 ui.label(RichText::new(h).weak());

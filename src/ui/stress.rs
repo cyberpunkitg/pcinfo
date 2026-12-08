@@ -416,7 +416,7 @@ impl StressUi {
 
     fn test_page(&mut self, ui: &mut Ui, snap: &[Sensor], now: f64, topo: &Topology) -> bool {
         let t = info(self.s.test);
-        ui.heading(t.name);
+        super::theme::title(ui, t.name);
         ui.label(RichText::new(t.about).weak());
         ui.add_space(6.0);
         let busy = self.running();
@@ -462,7 +462,7 @@ impl StressUi {
     }
 
     fn plans_page(&mut self, ui: &mut Ui, snap: &[Sensor], now: f64, topo: &Topology) -> bool {
-        ui.heading("Test plans");
+        super::theme::title(ui, "Test plans");
         ui.label(
             RichText::new("Tests one after another, each with the settings of its own page and the limits below. Every step goes into the history, with a report if that is on; the plan goes on while the window is hidden in the tray.")
                 .weak(),
@@ -531,7 +531,7 @@ impl StressUi {
 
     fn history_page(&mut self, ui: &mut Ui, sensors: &Shared, topo: &Topology) -> bool {
         let mut open = false;
-        ui.heading("History");
+        super::theme::title(ui, "History");
         ui.label(RichText::new("Every run, newest first (the last 300 are kept). Run again uses the settings its test's page has now.").weak());
         ui.add_space(4.0);
         ui.horizontal_wrapped(|ui| {
@@ -671,10 +671,8 @@ impl StressUi {
                     });
                 });
             }
-            let button = |text: &str, fill: Color32| egui::Button::new(RichText::new(text).size(16.0).color(Color32::WHITE)).fill(fill).min_size(vec2(110.0, 30.0));
-            let green = Color32::from_rgb(40, 140, 70);
             if busy {
-                if ui.add(button("■  Stop", Color32::from_rgb(190, 50, 50))).clicked() {
+                if ui.add(super::theme::stop_button("Stop")).clicked() {
                     match &self.plan_run {
                         Some(pr) if !pr.done.load(Ordering::SeqCst) => pr.request_stop(),
                         _ => {
@@ -690,7 +688,7 @@ impl StressUi {
                         let bench = crate::bench::running();
                         let ready = info(self.s.test).ready && self.can_start() && !bench;
                         let why = if bench { "A benchmark is running" } else { self.why_not() };
-                        if ui.add_enabled(ready, button("▶  Start", green)).on_disabled_hover_text(why).clicked() {
+                        if ui.add_enabled(ready, super::theme::start_button("Start")).on_disabled_hover_text(why).clicked() {
                             self.start(sensors, topo);
                         }
                     }
@@ -699,7 +697,7 @@ impl StressUi {
                         let bench = crate::bench::running();
                         let ready = plan.is_some_and(|p| !p.steps.is_empty()) && !bench;
                         let why = if bench { "A benchmark is running" } else { "Choose a plan with at least one step" };
-                        if ui.add_enabled(ready, button("▶  Start plan", green)).on_disabled_hover_text(why).clicked() {
+                        if ui.add_enabled(ready, super::theme::start_button("Start plan")).on_disabled_hover_text(why).clicked() {
                             self.start_plan(sensors, topo);
                         }
                     }
@@ -823,7 +821,7 @@ fn plan_progress(ui: &mut Ui, pr: &PlanRun) {
     let results = pr.results.lock().unwrap().clone();
     let current = pr.current.lock().unwrap().as_ref().map(|c| c.0);
     ui.horizontal(|ui| {
-        ui.heading(format!("Plan \"{}\"", pr.plan.name));
+        super::theme::title(ui, format!("Plan \"{}\"", pr.plan.name));
         if done {
             let (text, o) = plan_result(pr);
             ui.label(RichText::new(text).strong().color(outcome_color(o)));
@@ -928,7 +926,7 @@ fn plan_editor(ui: &mut Ui, p: &mut Plan) {
 /// Report and stable-preset options, shared by the test pages and the plans.
 fn after_ui(ui: &mut Ui, s: &mut Saved, preset: Option<&crate::tuning::store::State>, gpu: bool) -> bool {
     let mut open = false;
-    egui::CollapsingHeader::new("After the run").default_open(true).show(ui, |ui| {
+    super::theme::collapsing(ui, "After the run", "After the run", true, |ui| {
         ui.checkbox(&mut s.save_reports, "Save an HTML report with charts")
             .on_hover_text(format!("In {}. The run goes into the history either way.", report::reports_dir().display()));
         if gpu {
@@ -1100,7 +1098,7 @@ fn cpu_settings(ui: &mut Ui, s: &mut CpuSettings, with_data: bool, topo: &Topolo
 }
 
 fn limits_ui(ui: &mut Ui, l: &mut Limits, snap: &[Sensor]) {
-    egui::CollapsingHeader::new("Limits and stop conditions").default_open(true).show(ui, |ui| {
+    super::theme::collapsing(ui, "Limits and stop conditions", "Limits and stop conditions", true, |ui| {
         ui.checkbox(&mut l.stop_on_error, "Stop at the first error");
         egui::Grid::new("stress-limits").num_columns(4).spacing([12.0, 6.0]).show(ui, |ui| {
             for k in &crate::stress::LIMITS {
@@ -1180,7 +1178,7 @@ fn live(ui: &mut Ui, test: Test, run: &Run, snap: &[Sensor], now: f64, topo: &To
         });
     }
     ui.add_space(8.0);
-    egui::CollapsingHeader::new("Log").default_open(false).show(ui, |ui| {
+    super::theme::collapsing(ui, "Log", "Log", false, |ui| {
         for (t, line) in run.log() {
             ui.label(format!("{}  {line}", hms(t)));
         }
@@ -1247,14 +1245,28 @@ fn top_bar(ui: &mut Ui, snap: &[Sensor], run: Option<&Run>, topo: &Topology) {
         ui.label(RichText::new(value).strong());
         ui.add_space(6.0);
     };
+    // A block moves to the next line when last frame's width no longer fits (egui cannot
+    // wrap a nested block by itself).
     let group = |ui: &mut Ui, title: &str, add: &mut dyn FnMut(&mut Ui)| {
-        egui::Frame::group(ui.style()).inner_margin(egui::Margin::symmetric(8, 4)).show(ui, |ui| {
-            ui.horizontal(|ui| {
-                ui.label(RichText::new(title).strong().color(Color32::from_rgb(120, 170, 230)));
-                ui.add_space(4.0);
-                add(ui);
+        let key = egui::Id::unique(("stress-top-w", title.to_string()));
+        let w: f32 = ui.data(|d| d.get_temp(key)).unwrap_or(0.0);
+        // In a wrapping layout available_width() is the whole row; the room left is from the cursor.
+        if w > ui.max_rect().right() - ui.cursor().min.x {
+            ui.end_row();
+        }
+        let r = egui::Frame::new()
+            .fill(super::theme::CARD)
+            .stroke(egui::Stroke::new(1.0, super::theme::LINE))
+            .corner_radius(8.0)
+            .inner_margin(egui::Margin::symmetric(10, 5))
+            .show(ui, |ui| {
+                ui.horizontal(|ui| {
+                    ui.label(RichText::new(title).strong().color(super::theme::ACCENT));
+                    ui.add_space(4.0);
+                    add(ui);
+                });
             });
-        });
+        ui.data_mut(|d| d.insert_temp(key, r.response.rect.width()));
     };
     ui.horizontal_wrapped(|ui| {
         group(ui, "CPU", &mut |ui| {

@@ -267,7 +267,7 @@ impl TuningUi {
 
         let Some(Ok(caps)) = caps else { return };
         super::smooth::vertical(ui, "tuning", false, |ui| {
-            ui.set_max_width(980.0);
+            ui.set_max_width(ui.available_width().min(980.0));
             self.presets_bar(ui, &caps);
             ui.add_space(6.0);
             match self.presets.iter().position(|p| Some(p.id) == self.selected) {
@@ -277,9 +277,12 @@ impl TuningUi {
                 }
             }
             ui.add_space(10.0);
-            live::gpu_metrics(ui, sensors, tuner.adapter());
+            super::theme::card(ui, |ui| {
+                ui.visuals_mut().faint_bg_color = super::theme::STRIPE;
+                live::gpu_metrics(ui, sensors, tuner.adapter());
+            });
             ui.add_space(6.0);
-            egui::CollapsingHeader::new("How PC Info keeps tuning safe").id_salt("tuning-help").show(ui, |ui| {
+            super::theme::collapsing(ui, "How PC Info keeps tuning safe", "tuning-help", false, |ui| {
                 for line in [
                     "Values never leave the ranges the driver reports: they are clamped before the confirmation, and checked again right before writing; if one is outside, nothing is written.",
                     "Applying starts from factory settings, so anything a preset leaves out is stock.",

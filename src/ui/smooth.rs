@@ -65,7 +65,11 @@ pub fn vertical<R>(ui: &mut Ui, id: &str, shrink: bool, add: impl FnOnce(&mut Ui
         .auto_shrink(shrink)
         .scroll_source(egui::containers::scroll_area::ScrollSource { mouse_wheel: false, ..Default::default() })
         .vertical_scroll_offset(st.current)
-        .show(ui, add);
+        .show(ui, |ui| {
+            // Room for the scroll bar, so cards keep their right edge.
+            ui.set_max_width(ui.available_width() - 14.0);
+            add(ui)
+        });
     let offset = out.state.clamped_offset().y;
     // Scroll bar dragged, content shrank, or a scroll_to: follow it.
     if (offset - st.current).abs() > 1.0 {

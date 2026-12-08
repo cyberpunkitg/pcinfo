@@ -2,7 +2,7 @@
 //! and the Phosphor icon font (MIT, through egui-phosphor) for the menu and buttons.
 //! Status colours stay apart from the accent: green good, amber warning, pink-red problem.
 
-use egui::{Color32, CornerRadius, FontFamily, FontId, Margin, Stroke, TextStyle, Visuals};
+use egui::{Color32, CornerRadius, FontFamily, FontId, Margin, RichText, Stroke, TextStyle, Visuals};
 
 pub const BG: Color32 = Color32::from_rgb(0x0d, 0x0e, 0x11);
 pub const PANEL: Color32 = Color32::from_rgb(0x12, 0x13, 0x17);
@@ -96,4 +96,67 @@ pub fn card<R>(ui: &mut egui::Ui, add: impl FnOnce(&mut egui::Ui) -> R) -> R {
             add(ui)
         })
         .inner
+}
+
+/// A collapsible subsection: a full-width header bar with a caret and, when open, its body
+/// indented beside a 2 px guide line.
+pub fn collapsing<R>(ui: &mut egui::Ui, title: impl AsRef<str>, id: impl std::hash::Hash + std::fmt::Debug, default_open: bool, add: impl FnOnce(&mut egui::Ui) -> R) {
+    let key = ui.make_persistent_id(id);
+    let mut open = ui.data_mut(|d| *d.get_persisted_mut_or(key, default_open));
+    let (rect, resp) = ui.allocate_exact_size(egui::vec2(ui.available_width(), 28.0), egui::Sense::click());
+    if resp.clicked() {
+        open = !open;
+        ui.data_mut(|d| d.insert_persisted(key, open));
+    }
+    let p = ui.painter();
+    p.rect_filled(rect, 6.0, if resp.hovered() { CARD_HI } else { HEADER });
+    let caret = if open { icon::CARET_DOWN } else { icon::CARET_RIGHT };
+    let cc = if open || resp.hovered() { ACCENT } else { WEAK };
+    p.text(rect.left_center() + egui::vec2(14.0, 0.0), egui::Align2::CENTER_CENTER, caret, FontId::proportional(14.0), cc);
+    p.text(rect.left_center() + egui::vec2(28.0, 0.0), egui::Align2::LEFT_CENTER, title.as_ref(), FontId::proportional(14.5), TEXT);
+    resp.on_hover_cursor(egui::CursorIcon::PointingHand);
+    if open {
+        let r = egui::Frame::new().inner_margin(Margin { left: 18, right: 0, top: 4, bottom: 2 }).show(ui, |ui| {
+            add(ui);
+        });
+        let x = r.response.rect.left() + 13.0;
+        ui.painter().line_segment([egui::pos2(x, r.response.rect.top() + 2.0), egui::pos2(x, r.response.rect.bottom() - 2.0)], Stroke::new(2.0, GUIDE));
+    }
+}
+
+/// A page or card title with the accent bar on its left.
+pub fn title(ui: &mut egui::Ui, text: impl AsRef<str>) {
+    let (rect, _) = ui.allocate_exact_size(egui::vec2(ui.available_width(), 28.0), egui::Sense::hover());
+    let p = ui.painter();
+    p.rect_filled(egui::Rect::from_min_size(rect.min + egui::vec2(0.0, 4.0), egui::vec2(4.0, 20.0)), 2.0, ACCENT);
+    p.text(rect.left_center() + egui::vec2(14.0, 0.0), egui::Align2::LEFT_CENTER, text.as_ref(), FontId::proportional(20.0), TEXT);
+}
+
+/// A card with a title, grid stripes tuned to show on it.
+pub fn titled_card<R>(ui: &mut egui::Ui, heading: impl AsRef<str>, add: impl FnOnce(&mut egui::Ui) -> R) -> R {
+    card(ui, |ui| {
+        ui.visuals_mut().faint_bg_color = STRIPE;
+        let (rect, _) = ui.allocate_exact_size(egui::vec2(ui.available_width(), 24.0), egui::Sense::hover());
+        let p = ui.painter();
+        p.rect_filled(egui::Rect::from_min_size(rect.min + egui::vec2(-12.0, 3.0), egui::vec2(4.0, 18.0)), 2.0, ACCENT);
+        p.text(rect.left_center(), egui::Align2::LEFT_CENTER, heading.as_ref(), FontId::proportional(17.0), TEXT);
+        ui.add_space(4.0);
+        add(ui)
+    })
+}
+
+/// The big start button (accent) and its stop counterpart.
+pub fn start_button(text: &str) -> egui::Button<'static> {
+    egui::Button::new(RichText::new(format!("{}  {text}", icon::PLAY)).size(15.5).strong().color(Color32::WHITE))
+        .fill(ACCENT)
+        .corner_radius(8.0)
+        .min_size(egui::vec2(120.0, 32.0))
+}
+
+pub fn stop_button(text: &str) -> egui::Button<'static> {
+    egui::Button::new(RichText::new(format!("{}  {text}", icon::STOP)).size(15.5).strong().color(Color32::WHITE))
+        .fill(Color32::from_rgb(0x55, 0x1a, 0x22))
+        .stroke(Stroke::new(1.0, ACCENT))
+        .corner_radius(8.0)
+        .min_size(egui::vec2(120.0, 32.0))
 }

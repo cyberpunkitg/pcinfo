@@ -92,34 +92,7 @@ fn body(ui: &mut Ui, s: &Section, id: &str, open: bool) {
     for (i, c) in s.children.iter().enumerate() {
         let cid = format!("{id}/{i}");
         ui.add_space(4.0);
-        collapsible(ui, &c.title, &cid, open && !c.collapsed, |ui| body(ui, c, &cid, open));
-    }
-}
-
-/// A subsection: a full-width header bar with a caret, and when open, its body indented
-/// beside a 2 px guide line.
-fn collapsible(ui: &mut Ui, title: &str, id: &str, default_open: bool, add: impl FnOnce(&mut Ui)) {
-    use super::theme::{self, icon};
-    let key = ui.make_persistent_id(id);
-    let mut open = ui.data_mut(|d| *d.get_persisted_mut_or(key, default_open));
-    let (rect, resp) = ui.allocate_exact_size(egui::vec2(ui.available_width(), 28.0), egui::Sense::click());
-    if resp.clicked() {
-        open = !open;
-        ui.data_mut(|d| d.insert_persisted(key, open));
-    }
-    let p = ui.painter();
-    let fill = if resp.hovered() { theme::CARD_HI } else { theme::HEADER };
-    p.rect_filled(rect, 6.0, fill);
-    let caret = if open { icon::CARET_DOWN } else { icon::CARET_RIGHT };
-    let cc = if open || resp.hovered() { theme::ACCENT } else { theme::WEAK };
-    p.text(rect.left_center() + egui::vec2(14.0, 0.0), egui::Align2::CENTER_CENTER, caret, egui::FontId::proportional(14.0), cc);
-    p.text(rect.left_center() + egui::vec2(28.0, 0.0), egui::Align2::LEFT_CENTER, title, egui::FontId::proportional(14.5), theme::TEXT);
-    let resp = resp.on_hover_cursor(egui::CursorIcon::PointingHand);
-    let _ = resp;
-    if open {
-        let r = egui::Frame::new().inner_margin(egui::Margin { left: 18, right: 0, top: 4, bottom: 2 }).show(ui, add).response;
-        let x = r.rect.left() + 13.0;
-        ui.painter().line_segment([egui::pos2(x, r.rect.top() + 2.0), egui::pos2(x, r.rect.bottom() - 2.0)], egui::Stroke::new(2.0, theme::GUIDE));
+        super::theme::collapsing(ui, &c.title, &cid, open && !c.collapsed, |ui| body(ui, c, &cid, open));
     }
 }
 

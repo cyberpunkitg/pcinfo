@@ -813,7 +813,7 @@ impl SensorsUi {
             for (group, mut list) in groups {
                 list.sort_by(|a, b| natural_key(&a.name).cmp(&natural_key(&b.name)));
                 let many = list.len() > 12;
-                egui::CollapsingHeader::new(RichText::new(group).strong()).id_salt(group).default_open(!many || !filter.is_empty()).show(ui, |ui| {
+                super::theme::collapsing(ui, group, group, !many || !filter.is_empty(), |ui| {
                     egui::Grid::new(format!("g/{group}")).num_columns(5).striped(true).spacing([14.0, 3.0]).show(ui, |ui| {
                         ui.label("");
                         for h in ["Current", "Min", "Max", "Average"] {

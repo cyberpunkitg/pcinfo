@@ -110,7 +110,7 @@ impl DisplayUi {
         ui.spacing_mut().slider_width = 240.0;
         self.grid(ui, gdi, title, &first, "main");
         if !more.is_empty() {
-            egui::CollapsingHeader::new("More controls").id_salt(("ddc-more", gdi)).show(ui, |ui| {
+            super::theme::collapsing(ui, "More controls", ("ddc-more", gdi), false, |ui| {
                 self.grid(ui, gdi, title, &more, "more");
             });
         }

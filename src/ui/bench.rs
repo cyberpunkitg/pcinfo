@@ -73,29 +73,38 @@ impl BenchUi {
         }
         super::smooth::vertical(ui, "bench-page", false, |ui| {
             ui.add_space(4.0);
-            ui.heading("Benchmarks");
+            super::theme::title(ui, "Benchmarks");
             ui.label(
                 RichText::new("Short speed measurements, kept with the GPU tuning preset applied at the time: run one, change a setting (a preset, a BIOS option), run it again and compare. Close other programs first: they take speed away.")
                     .weak(),
             );
             ui.add_space(8.0);
-            self.choices(ui, running);
-            ui.add_space(8.0);
-            self.controls(ui, running, stress_running);
-            if running {
-                self.live_picture(ui);
-            }
-            ui.add_space(8.0);
-            game_sessions(ui);
+            super::theme::titled_card(ui, "What to measure", |ui| {
+                self.choices(ui, running);
+                ui.add_space(10.0);
+                self.controls(ui, running, stress_running);
+                if running {
+                    self.live_picture(ui);
+                }
+            });
             ui.add_space(10.0);
             self.results(ui);
             ui.add_space(10.0);
-            self.history_list(ui);
+            super::theme::card(ui, |ui| {
+                ui.visuals_mut().faint_bg_color = super::theme::STRIPE;
+                game_sessions(ui);
+            });
+            ui.add_space(10.0);
+            super::theme::card(ui, |ui| {
+                ui.visuals_mut().faint_bg_color = super::theme::STRIPE;
+                self.history_list(ui);
+            });
         });
     }
 
     fn choices(&mut self, ui: &mut Ui, running: bool) {
         ui.add_enabled_ui(!running, |ui| {
+            let about_w = (ui.available_width() - 130.0).max(200.0);
             egui::Grid::new("bench-kinds").num_columns(2).spacing([18.0, 8.0]).show(ui, |ui| {
                 for k in Kind::ALL {
                     let mut on = self.s.kinds.contains(&k);
@@ -107,7 +116,8 @@ impl BenchUi {
                             self.s.kinds.retain(|x| *x != k);
                         }
                     }
-                    ui.horizontal(|ui| {
+                    ui.horizontal_wrapped(|ui| {
+                        ui.set_max_width(about_w);
                         ui.label(RichText::new(k.about()).weak());
                         if k == Kind::Disk {
                             let name = |d: &Drive| {
@@ -134,9 +144,8 @@ impl BenchUi {
 
     fn controls(&mut self, ui: &mut Ui, running: bool, stress_running: bool) {
         ui.horizontal(|ui| {
-            let button = |text: &str, fill: Color32| egui::Button::new(RichText::new(text).size(16.0).color(Color32::WHITE)).fill(fill).min_size(egui::vec2(110.0, 30.0));
             if running {
-                if ui.add(button("■  Stop", Color32::from_rgb(190, 50, 50))).clicked()
+                if ui.add(super::theme::stop_button("Stop")).clicked()
                     && let Some(p) = &self.progress
                 {
                     p.request_stop();
@@ -144,7 +153,7 @@ impl BenchUi {
             } else {
                 let ready = !self.s.kinds.is_empty() && !stress_running;
                 let why = if stress_running { "A stress test is running" } else { "Choose what to measure" };
-                if ui.add_enabled(ready, button("▶  Run", Color32::from_rgb(40, 140, 70))).on_disabled_hover_text(why).clicked() {
+                if ui.add_enabled(ready, super::theme::start_button("Run")).on_disabled_hover_text(why).clicked() {
                     self.save();
                     self.shown.clear();
                     self.compare.clear();
@@ -199,7 +208,8 @@ impl BenchUi {
             let before = mine.iter().rev().copied().find(|&i| i < cur);
             let base = self.compare.get(&k).copied().filter(|i| mine.contains(i) && *i != cur).or(before);
             let r = &hist[cur];
-            egui::Frame::group(ui.style()).inner_margin(egui::Margin::same(10)).show(ui, |ui| {
+            super::theme::card(ui, |ui| {
+                ui.visuals_mut().faint_bg_color = super::theme::STRIPE;
                 ui.set_min_width(ui.available_width());
                 ui.horizontal_wrapped(|ui| {
                     ui.label(RichText::new(k.label()).size(17.0).strong());
@@ -261,7 +271,7 @@ impl BenchUi {
 
     fn history_list(&mut self, ui: &mut Ui) {
         let hist = self.history.as_ref().map(|h| h.1.clone()).unwrap_or_default();
-        egui::CollapsingHeader::new(format!("History ({} results)", hist.len())).default_open(false).show(ui, |ui| {
+        super::theme::collapsing(ui, &format!("History ({} results)", hist.len()), "bench-history", false, |ui| {
             if hist.is_empty() {
                 ui.label(RichText::new("No results yet.").weak());
                 return;
@@ -342,7 +352,7 @@ fn score_head(ui: &mut Ui, r: &BenchResult, b: Option<&BenchResult>) {
         ui.label(RichText::new("Measured before PC Info 0.1.12, with the old single 3D score.").weak());
         return;
     }
-    egui::CollapsingHeader::new("How the points are counted").id_salt("score-how").show(ui, |ui| {
+    super::theme::collapsing(ui, "How the points are counted", "score-how", false, |ui| {
         ui.label(format!(
             "Gaming score: how fast games run. Graphics = {:.0} × the weighted harmonic mean of the two graphics tests' frame rates \
              (both at 2560×1440 off screen), the game-like test 1 counting {:.0} % and ray marching {:.0} %. \
@@ -388,7 +398,7 @@ fn change(now: f64, before: f64, higher: bool) -> RichText {
 /// The FPS history of games played with the overlay or session recording on.
 fn game_sessions(ui: &mut Ui) {
     let list = crate::fps_log::sessions();
-    egui::CollapsingHeader::new(RichText::new(format!("Game sessions ({})", list.len())).heading()).id_salt("game-sessions").default_open(true).show(ui, |ui| {
+    super::theme::collapsing(ui, format!("Game sessions ({})", list.len()), "game-sessions", true, |ui| {
         ui.label(
             RichText::new(
                 "Every game played for a minute or more while the overlay was on, or with \"Record game sessions\" ticked in the side panel. \
