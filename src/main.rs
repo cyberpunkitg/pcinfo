@@ -23,7 +23,7 @@ mod ui;
 mod win;
 
 fn main() -> eframe::Result {
-    const CLI: [&str; 6] = ["--dump", "--hwtest", "--stress", "--bench", "--export", "--startup"];
+    const CLI: [&str; 7] = ["--dump", "--hwtest", "--stress", "--bench", "--export", "--startup", "--fps"];
     let gui = !std::env::args().any(|a| CLI.contains(&a.as_str()));
     crash::install(gui);
     // `pcinfo --dump`: print every tab as JSON and a few sensor samples, no window.
@@ -36,6 +36,14 @@ fn main() -> eframe::Result {
     let args: Vec<String> = std::env::args().collect();
     if let Some(i) = args.iter().position(|a| a == "--hwtest") {
         hwtest(args.get(i + 1).filter(|a| !a.starts_with("--")).map(|s| s.as_str()));
+        return Ok(());
+    }
+    // `pcinfo --fps [seconds] [file]`: frame rates of the programs that draw, once a second
+    // (needs administrator rights), printed and, with a file, written there.
+    if let Some(i) = args.iter().position(|a| a == "--fps") {
+        let secs = args.get(i + 1).and_then(|a| a.parse::<u64>().ok()).unwrap_or(10);
+        let file = args.iter().skip(i + 1).find(|a| a.parse::<u64>().is_err() && !a.starts_with("--")).cloned();
+        fps_cli(secs, file.as_deref());
         return Ok(());
     }
     // `pcinfo --stress <test> <seconds> [key=value ...]`: run a stress test without a window
@@ -264,6 +272,45 @@ fn nvtest(o: &mut dyn std::io::Write) {
         }
         std::thread::sleep(std::time::Duration::from_secs(1));
         line(o, "asked every second", s);
+    }
+}
+
+/// `--fps`: the busiest drawing programs each second (see `pcinfo_overlay::frames`).
+fn fps_cli(secs: u64, file: Option<&str>) {
+    #[cfg(not(debug_assertions))]
+    unsafe {
+        let _ = windows::Win32::System::Console::AttachConsole(u32::MAX);
+    }
+    let mut out = String::new();
+    let mut put = |line: String| {
+        println!("{line}");
+        out += &line;
+        out.push('\n');
+    };
+    match pcinfo_overlay::frames::start() {
+        Err(e) => put(format!("fps: {e}")),
+        Ok(f) => {
+            put(format!("fps: tracing presents for {secs} s (as administrator: {})", win::is_admin()));
+            for s in 1..=secs {
+                std::thread::sleep(std::time::Duration::from_secs(1));
+                let names: std::collections::HashMap<u32, String> = procs::list_once().into_iter().map(|p| (p.pid, p.name)).collect();
+                let mut line = format!("{s:>3} s:");
+                for (pid, _) in f.active().into_iter().take(5) {
+                    if let Some(st) = f.stats(pid) {
+                        let name = names.get(&pid).map_or("?", |n| n.as_str());
+                        line += &format!(
+                            "  {name} ({pid}) {:.0} fps, avg {:.1}, 1% low {:.1}, {:.2} ms",
+                            st.fps, st.avg_fps, st.low1_fps, st.frametime_ms
+                        );
+                    }
+                }
+                put(line);
+            }
+            put(format!("events delivered: {}", pcinfo_overlay::frames::EVENTS.load(std::sync::atomic::Ordering::Relaxed)));
+        }
+    }
+    if let Some(p) = file {
+        let _ = std::fs::write(p, out);
     }
 }
 

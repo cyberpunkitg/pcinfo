@@ -3,7 +3,11 @@ name = "pcinfo"
 version = "0.1.11"
 edition = "2024"
 
+[workspace]
+members = ["crates/overlay"]
+
 [dependencies]
+pcinfo-overlay = { path = "crates/overlay" }
 chrono = "0.4.45"
 eframe = { version = "0.38.0", features = ["glow"] }
 egui = "0.38.0"

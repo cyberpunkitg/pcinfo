@@ -1,0 +1,279 @@
+//! Frame times of other programs, the way PresentMon gets them: Windows' own event tracing
+//! (ETW). Every time a program shows a frame through DXGI (Direct3D 10/11/12, also most
+//! Vulkan and OpenGL games on Windows go through it) or Direct3D 9, the system logs a
+//! "Present" event with the process id and a precise timestamp. Nothing is injected into
+//! the game, so anti-cheat systems are not touched.
+//!
+//! The time between two presents of a process is its frame time ("MsBetweenPresents" in
+//! PresentMon's words). Starting a trace session needs administrator rights (or the
+//! "Performance Log Users" group).
+//!
+//! Event ids come from the providers' manifests (`Get-WinEvent -ListProvider ...`):
+//! Microsoft-Windows-DXGI Present/win:Start = 42, Microsoft-Windows-D3D9 Present/win:Start = 1.
+
+use std::collections::{HashMap, VecDeque};
+use std::sync::{Mutex, OnceLock};
+use windows::Win32::Foundation::{ERROR_ALREADY_EXISTS, ERROR_SUCCESS, WIN32_ERROR};
+use windows::Win32::System::Diagnostics::Etw::*;
+use windows::core::{GUID, PCWSTR, PWSTR};
+
+const DXGI: GUID = GUID::from_u128(0xca11c036_0102_4a2d_a6ad_f03cfed5d3c9);
+const D3D9: GUID = GUID::from_u128(0x783aca0a_790e_4d7f_8451_aa850511c6b9);
+const DXGI_PRESENT_START: u16 = 42;
+const D3D9_PRESENT_START: u16 = 1;
+
+const SESSION: &str = "PC Info frame times";
+/// Presents kept per process: a few seconds even at very high frame rates.
+const KEEP: usize = 4000;
+/// How far back the statistics look (seconds).
+const WINDOW_S: f64 = 5.0;
+
+/// Present timestamps (QPC ticks) per process id.
+fn presents() -> &'static Mutex<HashMap<u32, VecDeque<i64>>> {
+    static P: OnceLock<Mutex<HashMap<u32, VecDeque<i64>>>> = OnceLock::new();
+    P.get_or_init(Default::default)
+}
+
+fn qpc_freq() -> f64 {
+    static F: OnceLock<f64> = OnceLock::new();
+    *F.get_or_init(|| {
+        let mut f = 0i64;
+        unsafe {
+            let _ = windows::Win32::System::Performance::QueryPerformanceFrequency(&mut f);
+        }
+        f.max(1) as f64
+    })
+}
+
+fn qpc_now() -> i64 {
+    let mut t = 0i64;
+    unsafe {
+        let _ = windows::Win32::System::Performance::QueryPerformanceCounter(&mut t);
+    }
+    t
+}
+
+/// Every event the session delivered (for `--fps` diagnostics).
+pub static EVENTS: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+
+unsafe extern "system" fn on_event(rec: *mut EVENT_RECORD) {
+    EVENTS.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+    let Some(r) = (unsafe { rec.as_ref() }) else { return };
+    let h = &r.EventHeader;
+    let id = h.EventDescriptor.Id;
+    let ours = (h.ProviderId == DXGI && id == DXGI_PRESENT_START) || (h.ProviderId == D3D9 && id == D3D9_PRESENT_START);
+    if !ours {
+        return;
+    }
+    let mut p = presents().lock().unwrap_or_else(|e| e.into_inner());
+    let q = p.entry(h.ProcessId).or_default();
+    q.push_back(h.TimeStamp);
+    if q.len() > KEEP {
+        q.pop_front();
+    }
+}
+
+/// What the overlay shows about one program.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Stats {
+    /// Frames in the last second.
+    pub fps: f64,
+    /// Average over the last few seconds.
+    pub avg_fps: f64,
+    /// "1 % low": the frame rate of the slowest 1 % of frames in the window.
+    pub low1_fps: f64,
+    /// The last frame time (ms).
+    pub frametime_ms: f64,
+    /// Recent frame times (ms), oldest first, for the small chart.
+    pub history_ms: Vec<f32>,
+}
+
+/// ETW hands events over in batches about once a second, so the newest present is up to
+/// this old (seconds) while a program still draws.
+const DELIVERY_LAG_S: f64 = 2.5;
+
+/// Statistics from present timestamps (seconds, oldest first). The windows ("last second",
+/// "last few seconds") end at the newest present, because events arrive late.
+pub fn stats_from(times: &[f64]) -> Option<Stats> {
+    let now = *times.last()?;
+    let recent: Vec<f64> = times.iter().copied().filter(|&t| now - t <= WINDOW_S).collect();
+    if recent.len() < 3 {
+        return None;
+    }
+    let ft: Vec<f64> = recent.windows(2).map(|w| (w[1] - w[0]) * 1000.0).collect();
+    let fps = recent.iter().filter(|&&t| now - t <= 1.0).count() as f64;
+    let span = recent[recent.len() - 1] - recent[0];
+    let avg_fps = (recent.len() - 1) as f64 / span.max(1e-6);
+    let mut sorted = ft.clone();
+    sorted.sort_by(|a, b| b.partial_cmp(a).unwrap_or(std::cmp::Ordering::Equal));
+    // Mean of the slowest 1 % of frames (at least one).
+    let n = (sorted.len() / 100).max(1);
+    let slow = sorted[..n].iter().sum::<f64>() / n as f64;
+    let history_ms = ft.iter().rev().take(240).rev().map(|&v| v as f32).collect();
+    Some(Stats { fps, avg_fps, low1_fps: 1000.0 / slow.max(1e-6), frametime_ms: *ft.last().unwrap_or(&0.0), history_ms })
+}
+
+/// A running trace session. Stops when dropped.
+pub struct Frames {
+    session: CONTROLTRACE_HANDLE,
+    trace: PROCESSTRACE_HANDLE,
+    thread: Option<std::thread::JoinHandle<()>>,
+}
+
+fn wide(s: &str) -> Vec<u16> {
+    s.encode_utf16().chain(Some(0)).collect()
+}
+
+/// EVENT_TRACE_PROPERTIES followed by room for the session name, as ETW wants it.
+fn properties() -> Vec<u8> {
+    let name_bytes = (SESSION.len() + 1) * 2;
+    let size = size_of::<EVENT_TRACE_PROPERTIES>() + name_bytes;
+    let mut buf = vec![0u8; size];
+    let p = buf.as_mut_ptr() as *mut EVENT_TRACE_PROPERTIES;
+    unsafe {
+        (*p).Wnode.BufferSize = size as u32;
+        (*p).Wnode.Flags = WNODE_FLAG_TRACED_GUID;
+        // Timestamps in QueryPerformanceCounter ticks.
+        (*p).Wnode.ClientContext = 1;
+        (*p).LogFileMode = EVENT_TRACE_REAL_TIME_MODE;
+        (*p).FlushTimer = 1;
+        (*p).LoggerNameOffset = size_of::<EVENT_TRACE_PROPERTIES>() as u32;
+    }
+    buf
+}
+
+fn check(r: WIN32_ERROR, what: &str) -> Result<(), String> {
+    if r == ERROR_SUCCESS {
+        Ok(())
+    } else if r.0 == 5 {
+        Err(format!("{what}: access denied (frame times need PC Info to run as administrator)"))
+    } else {
+        Err(format!("{what}: error {}", r.0))
+    }
+}
+
+/// Stops a session of ours left over from a run that did not end cleanly.
+fn stop_old() {
+    let mut props = properties();
+    let name = wide(SESSION);
+    unsafe {
+        let _ = ControlTraceW(CONTROLTRACE_HANDLE::default(), PCWSTR(name.as_ptr()), props.as_mut_ptr() as *mut _, EVENT_TRACE_CONTROL_STOP);
+    }
+}
+
+/// Starts collecting present events of every program.
+pub fn start() -> Result<Frames, String> {
+    let name = wide(SESSION);
+    let mut props = properties();
+    let mut session = CONTROLTRACE_HANDLE::default();
+    let mut r = unsafe { StartTraceW(&mut session, PCWSTR(name.as_ptr()), props.as_mut_ptr() as *mut _) };
+    if r == ERROR_ALREADY_EXISTS {
+        stop_old();
+        props = properties();
+        r = unsafe { StartTraceW(&mut session, PCWSTR(name.as_ptr()), props.as_mut_ptr() as *mut _) };
+    }
+    check(r, "starting the trace session")?;
+    let stop = |e: String| {
+        let mut p = properties();
+        unsafe {
+            let _ = ControlTraceW(session, PCWSTR::null(), p.as_mut_ptr() as *mut _, EVENT_TRACE_CONTROL_STOP);
+        }
+        e
+    };
+    for (guid, what) in [(DXGI, "DXGI"), (D3D9, "Direct3D 9")] {
+        // Keyword 0: the present events carry no keyword. Level 5 (verbose) takes all levels.
+        let r = unsafe { EnableTraceEx2(session, &guid, EVENT_CONTROL_CODE_ENABLE_PROVIDER.0, 5, 0, 0, 0, None) };
+        check(r, &format!("enabling {what} events")).map_err(stop)?;
+    }
+    let mut name_buf = wide(SESSION);
+    let mut log = EVENT_TRACE_LOGFILEW { LoggerName: PWSTR(name_buf.as_mut_ptr()), ..Default::default() };
+    log.Anonymous1.ProcessTraceMode = PROCESS_TRACE_MODE_REAL_TIME | PROCESS_TRACE_MODE_EVENT_RECORD | PROCESS_TRACE_MODE_RAW_TIMESTAMP;
+    log.Anonymous2.EventRecordCallback = Some(on_event);
+    let trace = unsafe { OpenTraceW(&mut log) };
+    if trace.Value == u64::MAX {
+        return Err(stop("opening the trace session failed".to_string()));
+    }
+    let _ = qpc_freq();
+    let thread = std::thread::Builder::new()
+        .name("frames-etw".into())
+        .spawn(move || unsafe {
+            // Blocks, calling on_event, until the session stops.
+            let _ = ProcessTrace(&[trace], None, None);
+        })
+        .map_err(|e| stop(e.to_string()))?;
+    Ok(Frames { session, trace, thread: Some(thread) })
+}
+
+impl Frames {
+    /// Statistics for one process, or None if it has not drawn in the last second.
+    pub fn stats(&self, pid: u32) -> Option<Stats> {
+        let f = qpc_freq();
+        let now = qpc_now() as f64 / f;
+        let times: Vec<f64> = presents().lock().unwrap_or_else(|e| e.into_inner()).get(&pid)?.iter().map(|&t| t as f64 / f).collect();
+        // Nothing new for a while: the program stopped drawing (minimised, closed).
+        if now - times.last()? > DELIVERY_LAG_S {
+            return None;
+        }
+        stats_from(&times)
+    }
+
+    /// Processes that drew in the last second, with their frame rate, busiest first.
+    pub fn active(&self) -> Vec<(u32, f64)> {
+        let f = qpc_freq();
+        let now = qpc_now();
+        let mut p = presents().lock().unwrap_or_else(|e| e.into_inner());
+        // Forget programs that stopped drawing a while ago.
+        p.retain(|_, q| q.back().is_some_and(|&t| (now - t) as f64 / f < 30.0));
+        let secs = |a: i64, b: i64| (a - b) as f64 / f;
+        let mut out: Vec<(u32, f64)> = p
+            .iter()
+            .filter_map(|(&pid, q)| {
+                let last = *q.back()?;
+                (secs(now, last) <= DELIVERY_LAG_S).then(|| (pid, q.iter().filter(|&&t| secs(last, t) <= 1.0).count() as f64))
+            })
+            .collect();
+        out.sort_by(|a, b| b.1.partial_cmp(&a.1).unwrap_or(std::cmp::Ordering::Equal));
+        out
+    }
+}
+
+impl Drop for Frames {
+    fn drop(&mut self) {
+        let mut p = properties();
+        unsafe {
+            let _ = ControlTraceW(self.session, PCWSTR::null(), p.as_mut_ptr() as *mut _, EVENT_TRACE_CONTROL_STOP);
+            let _ = CloseTrace(self.trace);
+        }
+        if let Some(t) = self.thread.take() {
+            let _ = t.join();
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn steady_60_fps_with_one_hitch() {
+        // 3 s at 60 fps, one frame of 50 ms in the middle.
+        let mut t = Vec::new();
+        let mut now = 0.0;
+        for i in 0..180 {
+            now += if i == 90 { 0.050 } else { 1.0 / 60.0 };
+            t.push(now);
+        }
+        let s = stats_from(&t).unwrap();
+        assert!((s.fps - 60.0).abs() <= 1.0, "{s:?}");
+        assert!((s.frametime_ms - 16.67).abs() < 0.1);
+        // The slowest 1 % (one frame of 179) is the 50 ms hitch: 20 fps.
+        assert!((s.low1_fps - 20.0).abs() < 0.5, "{s:?}");
+        assert!(s.avg_fps < 60.0 && s.avg_fps > 58.0);
+    }
+
+    #[test]
+    fn too_few_frames_have_no_stats() {
+        assert_eq!(stats_from(&[0.0, 0.016]), None);
+        assert_eq!(stats_from(&[]), None);
+    }
+}

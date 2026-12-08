@@ -2952,6 +2952,7 @@ dependencies = [
  "egui",
  "egui_plot",
  "faer",
+ "pcinfo-overlay",
  "pollster",
  "rayon",
  "roxmltree",
@@ -2959,6 +2960,13 @@ dependencies = [
  "serde_json",
  "windows 0.101.0",
  "wmi",
+]
+
+[[package]]
+name = "pcinfo-overlay"
+version = "0.1.0"
+dependencies = [
+ "windows 0.101.0",
 ]
 
 [[package]]
