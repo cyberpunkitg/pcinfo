@@ -8,6 +8,7 @@
 //! reference, and any thread that answers differently has made a mistake (an unstable
 //! core under Curve Optimizer / PBO typically does).
 
+pub mod cooling;
 pub mod combo;
 pub mod cpu;
 pub mod gpu;

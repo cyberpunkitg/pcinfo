@@ -565,6 +565,27 @@ impl StressUi {
             ui.label(RichText::new("No runs yet.").weak());
             return open;
         }
+        // Cooling check: the same test now vs its first runs.
+        let trend = crate::stress::cooling::trend(hist);
+        if !trend.is_empty() {
+            ui.label(RichText::new("Cooling check").strong()).on_hover_text(
+                "Degrees above the case air per watt, in the second half of each run of 4 minutes or more. Clearly higher than in the first runs of the same test: dust in the cooler, dried thermal paste, a slower pump or a changed fan curve.",
+            );
+            for (what, change, detail) in &trend {
+                let (c, verdict) = if *change >= 15.0 {
+                    (outcome_color(Outcome::Limit), format!("{change:+.0} %: cooling got worse"))
+                } else if *change <= -10.0 {
+                    (outcome_color(Outcome::Passed), format!("{change:+.0} %: cooling got better"))
+                } else {
+                    (ui.visuals().text_color(), format!("{change:+.0} %: as before"))
+                };
+                ui.horizontal_wrapped(|ui| {
+                    ui.label(what);
+                    ui.colored_label(c, verdict).on_hover_text(detail);
+                });
+            }
+            ui.add_space(6.0);
+        }
         egui::Grid::new("stress-history").num_columns(9).striped(true).spacing([14.0, 4.0]).show(ui, |ui| {
             for h in ["When", "Test", "Plan", "Lasted", "Result", "Errors", "Hottest", "GPU preset", ""] {
                 ui.label(RichText::new(h).weak());

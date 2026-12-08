@@ -36,6 +36,8 @@ pub struct RunRecord {
     pub report: Option<String>,
     /// What happened afterwards (preset marked stable...).
     pub notes: Vec<String>,
+    /// Thermal resistance of the CPU / GPU cooling in this run (see `stress::cooling`).
+    pub cooling: Option<super::cooling::Cooling>,
 }
 
 pub struct Meta {
@@ -97,6 +99,8 @@ pub fn record(run: &Run, sensors: &Shared, meta: &Meta) -> RunRecord {
     // Reads the GPU list on a thread of its own: known by the time the report is written.
     let _ = super::gpu::gpus();
     let mut data: Vec<Vec<[f64; 2]>> = vec![Vec::new(); SERIES.len()];
+    // Case air (motherboard SYSTIN), for the cooling figure.
+    let mut air: Vec<[f64; 2]> = Vec::new();
     let mut step = 1.0f64;
     let mut next = 0.0f64;
     while !run.done.load(Ordering::Relaxed) {
@@ -108,12 +112,16 @@ pub fn record(run: &Run, sensors: &Shared, meta: &Meta) -> RunRecord {
                     data[k].push([t, v]);
                 }
             }
+            if let Some(v) = by_id(&snap, "board.temp.490") {
+                air.push([t, v]);
+            }
             next = t + step;
             // Keep at most ~2000 points per series: halve them and sample half as often.
             if data.iter().any(|d| d.len() > 2000) {
                 for d in &mut data {
                     *d = d.iter().step_by(2).copied().collect();
                 }
+                air = air.iter().step_by(2).copied().collect();
                 step *= 2.0;
             }
         }
@@ -133,6 +141,15 @@ pub fn record(run: &Run, sensors: &Shared, meta: &Meta) -> RunRecord {
         gpu_preset: preset_at_start.as_ref().map(|s| format!("{}{}", s.preset, if s.confirmed { "" } else { " (not confirmed)" })),
         report: None,
         notes: Vec::new(),
+        cooling: {
+            let s = |name: &str| SERIES.iter().position(|x| x.name == name).map_or(&[][..], |i| &data[i][..]);
+            let hot = if s("GPU hotspot").is_empty() { s("GPU temperature") } else { s("GPU hotspot") };
+            let c = super::cooling::Cooling {
+                cpu: super::cooling::fit(s("CPU temperature"), s("CPU power"), &air, secs),
+                gpu: super::cooling::fit(hot, s("GPU power"), &air, secs),
+            };
+            (c.cpu.is_some() || c.gpu.is_some()).then_some(c)
+        },
     };
     // Mark the GPU preset stable: a clean GPU run, long enough, on the preset that was
     // applied (and unconfirmed) when it started and still is.
