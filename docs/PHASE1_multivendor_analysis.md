@@ -686,3 +686,25 @@ License Agreement: использование «только на платфор
 - Дашборд вверху Overview (`ui/dashboard.rs`): карточки CPU, каждой видеокарты (по `gpu.*.usage`), RAM и дисков
   (самый горячий): крупная цифра, спарклайн за минуту с заливкой, мелкие значения (температура, частота, мощность).
   Рамка карточки жёлтая, если близко к пределу. Названия берутся из собранного Overview.
+
+## 36. Themes, overlay lines, shader caches, driver/BIOS age, updates (0.1.16)
+
+- **Themes** (`ui/theme.rs`): the palette is a runtime value (`theme::p()`), Red or Snow.
+  Any JPEG/PNG can be the background (Windows file dialog; only its path is stored),
+  drawn on the background layer under a veil of the theme colour; cards and menu
+  become see-through. Decoding: `image` crate (MIT), on a thread.
+- **Overlay lines** (`overlay::Lines`, saved in settings): order, visibility, GPU/CPU parts,
+  chart on/off, new Clock and Time lines; the overlay accent follows the theme.
+- **Shader caches** (`collect/shadercache.rs`): D3DSCache, AMD Dx/Dxc/Vk/GL caches,
+  NVIDIA DX/GL caches and NV_Cache. Size per maker in Gaming setup; "Clear…" asks in the
+  app, deletes files only (folders stay), skips files in use.
+- **Driver / BIOS age** (Gaming setup): WMI `Win32_VideoController.DriverDate`
+  (flag past 180 days) and `Win32_BIOS.ReleaseDate` (flag past two years), with the
+  maker's download page.
+- **Updates** (`update.rs`): WinHTTP GET of the public releases API (user agent only),
+  daily (a minute after start) and on "Check now". Install only on click: the asset
+  `pcinfo.exe` must come from this repo's release URL, match its size and the
+  `sha256:` digest GitHub lists (BCrypt), and start with MZ. The running exe is renamed
+  to `.exe.old`, the new one put in place and started with `--after-update <pid>`; it
+  waits for the old process and deletes `.exe.old`. Copies from before 0.1.16 have no
+  updater, so 0.1.16 has to be installed by hand once.

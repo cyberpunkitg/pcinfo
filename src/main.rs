@@ -26,6 +26,7 @@ mod tuning;
 mod tuning_log;
 mod usb_log;
 mod ui;
+mod update;
 mod win;
 
 fn main() -> eframe::Result {
@@ -123,6 +124,7 @@ fn main() -> eframe::Result {
     // (Not when this process is the OpenGL restart below: the window of the copy that
     // started it may still exist, hidden, for a moment.)
     // An older build hidden in the tray is closed first, so a new build really starts.
+    crate::update::after_start();
     if std::env::var_os("PCINFO_RELAUNCHED").is_none() {
         tray::replace_older_instance();
     }

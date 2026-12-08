@@ -159,6 +159,18 @@ fn start_tab() -> Tab {
         .map_or(Tab::Overview, |(t, _)| *t)
 }
 
+/// The update check and install, run on a thread.
+#[derive(Default, Clone)]
+enum Update {
+    #[default]
+    Idle,
+    Checking,
+    UpToDate,
+    Available(crate::update::Release),
+    Installing,
+    Failed(String),
+}
+
 #[derive(Default)]
 enum ShaderClear {
     #[default]
@@ -202,6 +214,7 @@ pub struct App {
     background: theme::Background,
     /// Theme and "picture behind" the style was last built for.
     applied_look: (String, bool),
+    update: std::sync::Arc<std::sync::Mutex<Update>>,
     /// "Start with Windows": whether the logon task exists, and why changing it failed.
     autostart: bool,
     autostart_error: Option<String>,
@@ -261,6 +274,7 @@ impl App {
             bench_ui: bench::BenchUi::new(),
             export_msg: None,
             applied_look: (saved.theme.clone(), !saved.background.is_empty()),
+            update: Default::default(),
             background,
             settings: saved,
             autostart: crate::autostart::is_on(),
@@ -352,6 +366,13 @@ impl App {
                 }
                 if ui.small_button("✖").clicked() {
                     self.export_msg = None;
+                }
+            }
+            if let Update::Available(r) = &*self.update.lock().unwrap_or_else(|e| e.into_inner()) {
+                ui.separator();
+                if ui.button(RichText::new(format!("{} Update to {}", theme::icon::ARROW_CIRCLE_UP, r.version)).color(theme::p().good)).on_hover_text("A new version is out: see Settings > Updates").clicked() {
+                    self.tab = Tab::Settings;
+                    self.focus = None;
                 }
             }
             if !self.admin {
@@ -471,6 +492,22 @@ impl App {
     }
 
     /// Every option of the app, in cards (moved out of the side panel).
+    fn start_update_check(&mut self, ctx: &egui::Context) {
+        *self.update.lock().unwrap_or_else(|e| e.into_inner()) = Update::Checking;
+        self.settings.update_last = chrono::Utc::now().timestamp();
+        settings_write(&self.settings);
+        let (slot, ctx) = (self.update.clone(), ctx.clone());
+        std::thread::spawn(move || {
+            let v = match crate::update::check() {
+                Ok(Some(r)) => Update::Available(r),
+                Ok(None) => Update::UpToDate,
+                Err(e) => Update::Failed(e),
+            };
+            *slot.lock().unwrap_or_else(|e| e.into_inner()) = v;
+            ctx.request_repaint();
+        });
+    }
+
     fn settings_page(&mut self, ui: &mut Ui) {
         use theme::icon;
         smooth::vertical(ui, "settings-page", false, |ui| {
@@ -525,6 +562,71 @@ impl App {
                 ui.label(RichText::new("The picture stays on this PC: PC Info only remembers where it is.").weak().small());
                 if changed {
                     self.background.set(ui.ctx(), &self.settings.background, self.settings.background_dim);
+                    settings_write(&self.settings);
+                }
+            });
+            ui.add_space(8.0);
+            theme::card(ui, |ui| {
+                ui.label(RichText::new(format!("{} Updates", icon::ARROW_CIRCLE_UP)).strong().size(16.0));
+                ui.add_space(4.0);
+                let state = self.update.lock().unwrap_or_else(|e| e.into_inner()).clone();
+                ui.horizontal_wrapped(|ui| {
+                    ui.label(format!("This is version {}.", env!("CARGO_PKG_VERSION")));
+                    let busy = matches!(state, Update::Checking | Update::Installing);
+                    if ui.add_enabled(!busy, egui::Button::new(format!("{} Check now", icon::ARROWS_CLOCKWISE))).clicked() {
+                        self.start_update_check(ui.ctx());
+                    }
+                });
+                match &state {
+                    Update::Idle => {}
+                    Update::Checking => {
+                        ui.horizontal(|ui| {
+                            ui.spinner();
+                            ui.label("Asking GitHub…");
+                        });
+                    }
+                    Update::UpToDate => {
+                        ui.label(RichText::new("You have the newest version.").color(theme::p().good));
+                    }
+                    Update::Failed(e) => {
+                        ui.label(RichText::new(e).color(theme::p().warn));
+                    }
+                    Update::Installing => {
+                        ui.horizontal(|ui| {
+                            ui.spinner();
+                            ui.label("Downloading and checking the new version… PC Info restarts by itself.");
+                        });
+                    }
+                    Update::Available(r) => {
+                        ui.label(RichText::new(format!("Version {} is out: {}", r.version, r.name)).color(theme::p().good).strong());
+                        if !r.notes.is_empty() {
+                            egui::ScrollArea::vertical().id_salt("update-notes").max_height(160.0).show(ui, |ui| {
+                                ui.label(RichText::new(r.notes.replace("\r\n", "\n")).small());
+                            });
+                        }
+                        ui.horizontal_wrapped(|ui| {
+                            if ui.button(format!("{} Download and install", icon::DOWNLOAD_SIMPLE)).on_hover_text("Downloads pcinfo.exe from the GitHub release, checks its SHA-256 and restarts PC Info").clicked() {
+                                *self.update.lock().unwrap_or_else(|e| e.into_inner()) = Update::Installing;
+                                let (slot, ctx, r) = (self.update.clone(), ui.ctx().clone(), r.clone());
+                                std::thread::spawn(move || {
+                                    match crate::update::install(&r) {
+                                        Ok(()) if crate::update::restart() => {
+                                            crate::tray::QUITTING.store(true, std::sync::atomic::Ordering::Relaxed);
+                                            ctx.send_viewport_cmd(egui::ViewportCommand::Close);
+                                        }
+                                        Ok(()) => *slot.lock().unwrap_or_else(|e| e.into_inner()) = Update::Failed("Installed: start PC Info again to use the new version.".into()),
+                                        Err(e) => *slot.lock().unwrap_or_else(|e| e.into_inner()) = Update::Failed(e),
+                                    }
+                                    ctx.request_repaint();
+                                });
+                            }
+                            if !r.page.is_empty() && ui.button("Release page").clicked() {
+                                crate::collect::gaming::open(&r.page);
+                            }
+                        });
+                    }
+                }
+                if ui.checkbox(&mut self.settings.update_check, "Check for updates once a day").on_hover_text("Asks GitHub's public release list; nothing about this PC is sent. Installing always waits for your click.").changed() {
                     settings_write(&self.settings);
                 }
             });
@@ -1109,6 +1211,15 @@ impl App {
             crate::overlay::set_layout(self.settings.overlay_corner, self.settings.overlay_pos, self.settings.overlay_scale, theme::p().accent);
         }
         self.background.paint(ui.ctx());
+        // Daily update check, a minute after start so it never slows the start.
+        if self.settings.update_check
+            && matches!(*self.update.lock().unwrap_or_else(|e| e.into_inner()), Update::Idle)
+            && ui.input(|i| i.time) > 60.0
+            && chrono::Utc::now().timestamp() - self.settings.update_last > 24 * 3600
+            && std::env::var_os("PCINFO_RELAUNCHED").is_none()
+        {
+            self.start_update_check(ui.ctx());
+        }
         self.display_ui.tick(ui.ctx());
         if self.hide_in > 0 {
             self.hide_in -= 1;
@@ -1241,7 +1352,14 @@ pub struct Settings {
     /// Lines of the game overlay and their order.
     #[serde(default)]
     pub overlay_lines: crate::overlay::Lines,
+    /// Look for a new release once a day.
+    #[serde(default = "yes")]
+    pub update_check: bool,
+    /// When it last looked (Unix seconds).
+    #[serde(default)]
+    pub update_last: i64,
 }
+
 
 fn default_theme() -> String {
     "red".into()
@@ -1272,7 +1390,7 @@ fn yes() -> bool {
 
 impl Default for Settings {
     fn default() -> Settings {
-        Settings { close_to_tray: true, start_as_admin: true, overlay_hotkey: default_hotkey(), overlay_refresh_ms: default_refresh(), record_sessions: false, overlay_corner: 0, overlay_pos: None, overlay_scale: 1.0, nav_collapsed: false, theme: default_theme(), background: String::new(), background_dim: default_dim(), overlay_lines: Default::default() }
+        Settings { close_to_tray: true, start_as_admin: true, overlay_hotkey: default_hotkey(), overlay_refresh_ms: default_refresh(), record_sessions: false, overlay_corner: 0, overlay_pos: None, overlay_scale: 1.0, nav_collapsed: false, theme: default_theme(), background: String::new(), background_dim: default_dim(), overlay_lines: Default::default(), update_check: true, update_last: 0 }
     }
 }
 
