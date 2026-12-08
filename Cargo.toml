@@ -11,6 +11,7 @@ pcinfo-overlay = { path = "crates/overlay" }
 chrono = "0.4.45"
 eframe = { version = "0.38.0", features = ["glow"] }
 egui = "0.38.0"
+egui-phosphor = "0.15"
 egui_plot = "0.39.0"
 faer = { version = "0.24.4", default-features = false, features = ["std", "rayon"] }
 pollster = "1.0.3"

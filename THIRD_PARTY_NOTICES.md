@@ -92,3 +92,9 @@ facts about AMD's firmware. PC Info's table (`src/sensors/smu.rs`) was written f
 [LibreHardwareMonitor](https://github.com/LibreHardwareMonitor/LibreHardwareMonitor) (MPL-2.0) and
 [ZenStates-Core](https://github.com/irusanov/ZenStates-Core) (GPL-3.0), and checked against readings on a
 Ryzen 7 9850X3D. No code from either project is used.
+
+## egui-phosphor 0.15 and the Phosphor icon font
+
+- egui-phosphor: https://github.com/amPerl/egui-phosphor, MIT OR Apache-2.0 (used under MIT).
+- Phosphor Icons (the embedded font, Regular weight): https://github.com/phosphor-icons/core, MIT License,
+  Copyright (c) 2023 Phosphor Icons.

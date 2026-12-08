@@ -11,6 +11,7 @@ mod smooth;
 mod stress;
 mod bench;
 mod tuning;
+pub mod theme;
 
 use crate::collect::{Loader, board, cpu, display as display_info, gpu, overview, pcie, stability, storage};
 use crate::model::Section;
@@ -36,6 +37,88 @@ enum Tab {
     NetAudio,
     Usb,
     Processes,
+    Settings,
+}
+
+/// The side menu: groups of tabs.
+const NAV: [(&str, &[Tab]); 4] = [
+    ("MONITOR", &[Tab::Overview, Tab::Sensors, Tab::Processes]),
+    ("HARDWARE", &[Tab::Cpu, Tab::Gpu, Tab::Memory, Tab::Board, Tab::Storage, Tab::Display, Tab::Pcie, Tab::Usb]),
+    ("TUNE & TEST", &[Tab::Tuning, Tab::Stress, Tab::Bench]),
+    ("SYSTEM", &[Tab::Os, Tab::NetAudio, Tab::Crash]),
+];
+
+fn tab_icon(t: Tab) -> &'static str {
+    use theme::icon;
+    match t {
+        Tab::Overview => icon::HOUSE,
+        Tab::Sensors => icon::PULSE,
+        Tab::Cpu => icon::CPU,
+        Tab::Gpu => icon::GRAPHICS_CARD,
+        Tab::Board => icon::CIRCUITRY,
+        Tab::Pcie => icon::PLUGS_CONNECTED,
+        Tab::Storage => icon::HARD_DRIVES,
+        Tab::Memory => icon::MEMORY,
+        Tab::Display => icon::MONITOR,
+        Tab::Tuning => icon::SLIDERS_HORIZONTAL,
+        Tab::Stress => icon::FLAME,
+        Tab::Bench => icon::GAUGE,
+        Tab::Crash => icon::FIRST_AID,
+        Tab::Os => icon::WINDOWS_LOGO,
+        Tab::NetAudio => icon::WIFI_HIGH,
+        Tab::Usb => icon::USB,
+        Tab::Processes => icon::LIST_BULLETS,
+        Tab::Settings => icon::GEAR_SIX,
+    }
+}
+
+/// A device / part under the open tab in the menu.
+fn sub_item(ui: &mut Ui, title: &str, selected: bool) -> egui::Response {
+    let h = 24.0;
+    let (rect, resp) = ui.allocate_exact_size(egui::vec2(ui.available_width(), h), egui::Sense::click());
+    let p = ui.painter();
+    let inner = rect.shrink2(egui::vec2(6.0, 1.0));
+    if selected {
+        p.rect_filled(inner, 5.0, theme::ACCENT_DIM);
+    } else if resp.hovered() {
+        p.rect_filled(inner, 5.0, theme::CARD);
+    }
+    // The tree line.
+    let x = inner.min.x + 20.0;
+    p.line_segment([egui::pos2(x, rect.min.y), egui::pos2(x, rect.max.y)], egui::Stroke::new(1.0, theme::LINE));
+    p.line_segment([egui::pos2(x, rect.center().y), egui::pos2(x + 8.0, rect.center().y)], egui::Stroke::new(1.0, theme::LINE));
+    // "Disk 0: CT1000P310SSD8 (1.00 TB)" → "CT1000P310SSD8 (1.00 TB)".
+    let short = title.split_once(": ").filter(|(a, _)| a.len() <= 8).map_or(title, |(_, b)| b);
+    let max = ((rect.width() - 50.0) / 6.6) as usize;
+    let shown = if short.chars().count() > max { format!("{}…", short.chars().take(max - 1).collect::<String>()) } else { short.to_string() };
+    let fg = if selected || resp.hovered() { theme::TEXT } else { theme::WEAK };
+    p.text(egui::pos2(x + 13.0, rect.center().y), egui::Align2::LEFT_CENTER, shown, egui::FontId::proportional(12.5), fg);
+    resp.on_hover_text(title)
+}
+
+fn tab_name(t: Tab) -> &'static str {
+    TABS.iter().find(|x| x.0 == t).map_or("Settings", |x| x.1)
+}
+
+/// One menu row: icon and name, a red bar and lighter background when selected.
+fn nav_item(ui: &mut Ui, icon: &str, label: &str, selected: bool, collapsed: bool) -> egui::Response {
+    let h = 32.0;
+    let (rect, resp) = ui.allocate_exact_size(egui::vec2(ui.available_width(), h), egui::Sense::click());
+    let p = ui.painter();
+    let inner = rect.shrink2(egui::vec2(6.0, 1.0));
+    if selected {
+        p.rect_filled(inner, 6.0, theme::CARD_HI);
+        p.rect_filled(egui::Rect::from_min_size(inner.min + egui::vec2(0.0, 6.0), egui::vec2(3.0, h - 14.0)), 2.0, theme::ACCENT);
+    } else if resp.hovered() {
+        p.rect_filled(inner, 6.0, theme::CARD);
+    }
+    let fg = if selected { theme::TEXT } else if resp.hovered() { theme::TEXT } else { theme::WEAK };
+    let icon_x = if collapsed { rect.center().x } else { inner.min.x + 20.0 };
+    p.text(egui::pos2(icon_x, rect.center().y), egui::Align2::CENTER_CENTER, icon, egui::FontId::proportional(18.0), if selected { theme::ACCENT } else { fg });
+    if !collapsed {
+        p.text(egui::pos2(inner.min.x + 40.0, rect.center().y), egui::Align2::LEFT_CENTER, label, egui::FontId::proportional(14.0), fg);
+    }
+    if collapsed { resp.on_hover_text(label) } else { resp }
 }
 
 const TABS: [(Tab, &str); 17] = [
@@ -64,6 +147,9 @@ fn start_tab() -> Tab {
     let args: Vec<String> = std::env::args().collect();
     let Some(want) = args.iter().position(|a| a == "--tab").and_then(|i| args.get(i + 1)) else { return Tab::Overview };
     let want = want.to_lowercase();
+    if want == "settings" {
+        return Tab::Settings;
+    }
     TABS.iter()
         .find(|(_, name)| {
             let n = name.to_lowercase();
@@ -85,6 +171,8 @@ fn load_gaming(slot: &GamingChecks, ctx: egui::Context) {
 
 pub struct App {
     gaming: GamingChecks,
+    /// A device picked under its tab in the menu: only its section is shown.
+    focus: Option<(Tab, String)>,
     tab: Tab,
     loaders: Vec<(Tab, Loader)>,
     sensors: crate::sensors::Shared,
@@ -115,6 +203,7 @@ pub struct App {
 impl App {
     pub fn new(cc: &eframe::CreationContext<'_>) -> Self {
         let ctx = cc.egui_ctx.clone();
+        theme::apply(&ctx);
         // egui glides for up to 0.3 s after each wheel notch, which reads as lag; keep it short.
         ctx.all_styles_mut(|s| s.scroll_animation = egui::style::ScrollAnimation { points_per_second: 3000.0, duration: egui::Rangef::new(0.05, 0.12) });
         // Remember the GPU tuning state for crash history (reads the driver, writes only the log).
@@ -122,6 +211,7 @@ impl App {
         crate::crash::step("app: starting tab loaders and sensors");
         let app = App {
             gaming: Default::default(),
+            focus: None,
             tab: start_tab(),
             loaders: vec![
                 (Tab::Overview, Loader::new("overview", overview::collect)),
@@ -201,15 +291,15 @@ impl App {
                 self.search.clear();
             }
             if let Some(l) = self.loader(self.tab)
-                && ui.button("Refresh").clicked()
+                && ui.button(format!("{} Refresh", theme::icon::ARROW_CLOCKWISE)).clicked()
             {
                 let ctx = ui.ctx().clone();
                 l.start(move || ctx.request_repaint());
             }
-            if ui.button("Export report").on_hover_text(r"Saves every tab and a sensor snapshot as an HTML page and a JSON file in Documents\PC Info reports.").clicked() {
+            if ui.button(format!("{} Export report", theme::icon::EXPORT)).on_hover_text(r"Saves every tab and a sensor snapshot as an HTML page and a JSON file in Documents\PC Info reports.").clicked() {
                 self.export();
             }
-            ui.menu_button("Copy system card", |ui| {
+            ui.menu_button(format!("{} System card", theme::icon::COPY), |ui| {
                 let data = |t: Tab| self.loader(t).and_then(|l| l.get()).map(|(s, _)| s);
                 match (data(Tab::Overview), data(Tab::Display)) {
                     (Some(o), d) => {
@@ -245,8 +335,7 @@ impl App {
             }
             if !self.admin {
                 ui.separator();
-                ui.label(RichText::new("Not running as administrator: some data is hidden.").weak());
-                if ui.button("Restart as administrator").clicked() && win::relaunch_as_admin() {
+                if ui.button(format!("{} Restart as administrator", theme::icon::SHIELD_CHECK)).on_hover_text("Not running as administrator: memory timings, CPU sensors and disk health are hidden.").clicked() && win::relaunch_as_admin() {
                     // Exit for real, not to the tray.
                     crate::tray::QUITTING.store(true, std::sync::atomic::Ordering::Relaxed);
                     ui.ctx().send_viewport_cmd(egui::ViewportCommand::Close);
@@ -287,137 +376,222 @@ impl App {
     }
 
     fn side_bar(&mut self, ui: &mut Ui) {
-        ui.add_space(6.0);
-        for (tab, name) in TABS {
-            if ui.selectable_label(self.tab == tab, RichText::new(name).size(15.0)).clicked() {
-                self.tab = tab;
+        use theme::icon;
+        let collapsed = self.settings.nav_collapsed;
+        ui.add_space(10.0);
+        // Brand and the collapse button.
+        ui.horizontal(|ui| {
+            ui.add_space(if collapsed { 8.0 } else { 12.0 });
+            if !collapsed {
+                ui.label(RichText::new(icon::CPU).size(22.0).color(theme::ACCENT));
+                ui.label(RichText::new("PC Info").size(18.0).strong().color(theme::TEXT));
+                ui.label(RichText::new(env!("CARGO_PKG_VERSION")).small().color(theme::WEAK));
             }
-        }
+            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                ui.add_space(6.0);
+                let tip = if collapsed { "Show the menu names" } else { "Icons only" };
+                if ui.add(egui::Button::new(RichText::new(icon::SIDEBAR_SIMPLE).size(18.0)).frame(false)).on_hover_text(tip).clicked() {
+                    self.settings.nav_collapsed = !collapsed;
+                    settings_write(&self.settings);
+                }
+            });
+        });
+        ui.add_space(8.0);
+        egui::ScrollArea::vertical().id_salt("nav").auto_shrink([false, false]).max_height(ui.available_height() - 86.0).show(ui, |ui| {
+            for (group, tabs) in NAV {
+                if collapsed {
+                    ui.add_space(6.0);
+                    ui.separator();
+                } else {
+                    ui.add_space(8.0);
+                    ui.horizontal(|ui| {
+                        ui.add_space(14.0);
+                        ui.label(RichText::new(group).size(10.5).strong().color(theme::WEAK));
+                    });
+                }
+                for &t in tabs {
+                    if nav_item(ui, tab_icon(t), tab_name(t), self.tab == t, collapsed).clicked() {
+                        self.tab = t;
+                        self.focus = None;
+                    }
+                    // Like HWiNFO: the open tab lists its devices / parts; one click shows only that one.
+                    if self.tab == t && !collapsed {
+                        let titles: Vec<String> = self.loader(t).and_then(|l| l.get()).map(|(secs, _)| secs.iter().map(|s| s.title.clone()).collect()).unwrap_or_default();
+                        if titles.len() > 1 || matches!(t, Tab::Gpu | Tab::Display | Tab::Storage) {
+                            for title in titles.into_iter().take(16) {
+                                let on = self.focus.as_ref().is_some_and(|f| f.0 == t && f.1 == title);
+                                if sub_item(ui, &title, on).clicked() {
+                                    self.focus = if on { None } else { Some((t, title)) };
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        });
+        // Bottom: the overlay switch and Settings.
         ui.with_layout(egui::Layout::bottom_up(egui::Align::Min), |ui| {
-            ui.add_space(6.0);
-            let mut on = crate::overlay::is_on();
-            let r = ui.checkbox(&mut on, format!("Game overlay ({})", self.settings.overlay_hotkey)).on_hover_text(
-                "A small panel over games: frame rate, 1 % low, frame time chart, GPU, CPU and RAM. Clicks pass through it. \
-                 Visible over borderless and windowed games, not over exclusive fullscreen.",
-            );
-            if r.changed() {
-                crate::overlay::set_on(on);
+            ui.add_space(8.0);
+            if nav_item(ui, icon::GEAR_SIX, "Settings", self.tab == Tab::Settings, collapsed).clicked() {
+                self.tab = Tab::Settings;
             }
-            if let Some(e) = crate::overlay::error() {
-                ui.label(RichText::new(e).small().weak());
+            let on = crate::overlay::is_on();
+            let label = if on { "Overlay on" } else { "Overlay off" };
+            let r = nav_item(ui, icon::GAME_CONTROLLER, label, on, collapsed).on_hover_text(format!(
+                "The game overlay: frame rate, 1 % low, frame times, GPU, CPU and RAM over games ({}). Its options are in Settings.",
+                self.settings.overlay_hotkey
+            ));
+            if r.clicked() {
+                crate::overlay::set_on(!on);
             }
-            // Where the panel sits: a corner, or where it was dragged; and its size.
-            if let Some(p) = crate::overlay::take_moved() {
-                self.settings.overlay_pos = Some(p);
-                settings_write(&self.settings);
-            }
-            let mut changed = false;
-            ui.horizontal(|ui| {
-                ui.label(RichText::new("Place").small());
-                const PLACES: [&str; 4] = ["Top left", "Top right", "Bottom left", "Bottom right"];
-                let now = if self.settings.overlay_pos.is_some() { "Dragged" } else { PLACES[self.settings.overlay_corner.min(3) as usize] };
-                egui::ComboBox::from_id_salt("overlay-place").width(74.0).selected_text(now).show_ui(ui, |ui| {
-                    for (i, p) in PLACES.iter().enumerate() {
-                        if ui.selectable_label(self.settings.overlay_pos.is_none() && self.settings.overlay_corner == i as u8, *p).clicked() {
-                            self.settings.overlay_corner = i as u8;
-                            self.settings.overlay_pos = None;
-                            changed = true;
+            ui.separator();
+        });
+    }
+
+    /// Every option of the app, in cards (moved out of the side panel).
+    fn settings_page(&mut self, ui: &mut Ui) {
+        use theme::icon;
+        smooth::vertical(ui, "settings-page", false, |ui| {
+            ui.add_space(4.0);
+            ui.heading(format!("{} Settings", icon::GEAR_SIX));
+            ui.add_space(8.0);
+            theme::card(ui, |ui| {
+                ui.label(RichText::new(format!("{} Startup", icon::POWER)).strong().size(16.0));
+                ui.add_space(4.0);
+                    if let Some(e) = &self.autostart_error {
+                        ui.label(RichText::new(e).small().color(egui::Color32::from_rgb(240, 194, 74)));
+                    }
+                    let mut auto = self.autostart;
+                    if ui
+                        .checkbox(&mut auto, "Start with Windows")
+                        .on_hover_text(
+                            "Starts PC Info hidden in the tray when you log on, with administrator rights and without a UAC prompt                      (a Task Scheduler task named \"PC Info\"). Turning it on needs PC Info to run as administrator.",
+                        )
+                        .changed()
+                    {
+                        match crate::autostart::set(auto) {
+                            Ok(()) => self.autostart_error = None,
+                            Err(e) => self.autostart_error = Some(e),
                         }
+                        self.autostart = crate::autostart::is_on();
                     }
-                });
-                let moving = crate::overlay::moving();
-                if ui
-                    .small_button(if moving { "Done" } else { "Move" })
-                    .on_hover_text("Shows the overlay and lets you drag it anywhere with the mouse; press Done when it is where you want it.")
-                    .clicked()
-                {
-                    crate::overlay::set_moving(!moving);
-                }
+                    let tray = ui
+                        .checkbox(&mut self.settings.close_to_tray, "Close to tray")
+                        .on_hover_text("Closing the window keeps PC Info running in the notification area (USB log, GPU tuning crash protection). Exit from the tray icon's menu.")
+                        .changed();
+                    let admin = ui
+                        .checkbox(&mut self.settings.start_as_admin, "Start as administrator")
+                        .on_hover_text("PC Info asks for administrator rights (UAC) when it starts: memory timings, CPU sensors and disk health need them. Declining just starts it without them.")
+                        .changed();
+                    if tray || admin {
+                        settings_write(&self.settings);
+                    }
             });
-            ui.horizontal(|ui| {
-                ui.label(RichText::new("Size").small());
-                egui::ComboBox::from_id_salt("overlay-size").width(70.0).selected_text(format!("{:.0} %", self.settings.overlay_scale * 100.0)).show_ui(ui, |ui| {
-                    for k in [0.75f32, 1.0, 1.25, 1.5, 2.0] {
-                        if ui.selectable_label((self.settings.overlay_scale - k).abs() < 0.01, format!("{:.0} %", k * 100.0)).clicked() {
-                            self.settings.overlay_scale = k;
-                            changed = true;
+            ui.add_space(8.0);
+            theme::card(ui, |ui| {
+                ui.label(RichText::new(format!("{} Game overlay", icon::GAME_CONTROLLER)).strong().size(16.0));
+                ui.add_space(4.0);
+                    let mut on = crate::overlay::is_on();
+                    let r = ui.checkbox(&mut on, format!("Game overlay ({})", self.settings.overlay_hotkey)).on_hover_text(
+                        "A small panel over games: frame rate, 1 % low, frame time chart, GPU, CPU and RAM. Clicks pass through it. \
+                         Visible over borderless and windowed games, not over exclusive fullscreen.",
+                    );
+                    if r.changed() {
+                        crate::overlay::set_on(on);
+                    }
+                    if let Some(e) = crate::overlay::error() {
+                        ui.label(RichText::new(e).small().weak());
+                    }
+                    // Where the panel sits: a corner, or where it was dragged; and its size.
+                    if let Some(p) = crate::overlay::take_moved() {
+                        self.settings.overlay_pos = Some(p);
+                        settings_write(&self.settings);
+                    }
+                    let mut changed = false;
+                    ui.horizontal(|ui| {
+                        ui.label(RichText::new("Place").small());
+                        const PLACES: [&str; 4] = ["Top left", "Top right", "Bottom left", "Bottom right"];
+                        let now = if self.settings.overlay_pos.is_some() { "Dragged" } else { PLACES[self.settings.overlay_corner.min(3) as usize] };
+                        egui::ComboBox::from_id_salt("overlay-place").width(74.0).selected_text(now).show_ui(ui, |ui| {
+                            for (i, p) in PLACES.iter().enumerate() {
+                                if ui.selectable_label(self.settings.overlay_pos.is_none() && self.settings.overlay_corner == i as u8, *p).clicked() {
+                                    self.settings.overlay_corner = i as u8;
+                                    self.settings.overlay_pos = None;
+                                    changed = true;
+                                }
+                            }
+                        });
+                        let moving = crate::overlay::moving();
+                        if ui
+                            .small_button(if moving { "Done" } else { "Move" })
+                            .on_hover_text("Shows the overlay and lets you drag it anywhere with the mouse; press Done when it is where you want it.")
+                            .clicked()
+                        {
+                            crate::overlay::set_moving(!moving);
                         }
+                    });
+                    ui.horizontal(|ui| {
+                        ui.label(RichText::new("Size").small());
+                        egui::ComboBox::from_id_salt("overlay-size").width(70.0).selected_text(format!("{:.0} %", self.settings.overlay_scale * 100.0)).show_ui(ui, |ui| {
+                            for k in [0.75f32, 1.0, 1.25, 1.5, 2.0] {
+                                if ui.selectable_label((self.settings.overlay_scale - k).abs() < 0.01, format!("{:.0} %", k * 100.0)).clicked() {
+                                    self.settings.overlay_scale = k;
+                                    changed = true;
+                                }
+                            }
+                        });
+                    });
+                    if changed {
+                        crate::overlay::set_layout(self.settings.overlay_corner, self.settings.overlay_pos, self.settings.overlay_scale);
+                        settings_write(&self.settings);
                     }
-                });
-            });
-            if changed {
-                crate::overlay::set_layout(self.settings.overlay_corner, self.settings.overlay_pos, self.settings.overlay_scale);
-                settings_write(&self.settings);
-            }
-            let mut rec = self.settings.record_sessions;
-            if ui
-                .checkbox(&mut rec, "Record game sessions")
-                .on_hover_text("Saves average FPS, 1 % low and temperatures of every game you play for a minute or more, also with the overlay hidden. The list is in Benchmarks › Game sessions.")
-                .changed()
-            {
-                self.settings.record_sessions = rec;
-                crate::fps_log::set_recording(rec);
-                settings_write(&self.settings);
-            }
-            let mut hk = self.settings.overlay_hotkey.clone();
-            ui.horizontal(|ui| {
-                ui.label(RichText::new("Hotkey").small());
-                egui::ComboBox::from_id_salt("overlay-hotkey").selected_text(hk.clone()).show_ui(ui, |ui| {
-                    for h in pcinfo_overlay::window::HOTKEYS {
-                        ui.selectable_value(&mut hk, h.to_string(), h);
+                    let mut hk = self.settings.overlay_hotkey.clone();
+                    ui.horizontal(|ui| {
+                        ui.label(RichText::new("Hotkey").small());
+                        egui::ComboBox::from_id_salt("overlay-hotkey").selected_text(hk.clone()).show_ui(ui, |ui| {
+                            for h in pcinfo_overlay::window::HOTKEYS {
+                                ui.selectable_value(&mut hk, h.to_string(), h);
+                            }
+                        });
+                    });
+                    if hk != self.settings.overlay_hotkey {
+                        self.settings.overlay_hotkey = hk;
+                        crate::overlay::set_hotkey(&self.settings.overlay_hotkey);
+                        settings_write(&self.settings);
                     }
-                });
-            });
-            if hk != self.settings.overlay_hotkey {
-                self.settings.overlay_hotkey = hk;
-                crate::overlay::set_hotkey(&self.settings.overlay_hotkey);
-                settings_write(&self.settings);
-            }
-            let mut ms = self.settings.overlay_refresh_ms;
-            ui.horizontal(|ui| {
-                ui.label(RichText::new("Refresh").small());
-                egui::ComboBox::from_id_salt("overlay-refresh").selected_text(format!("{ms} ms")).show_ui(ui, |ui| {
-                    for v in OVERLAY_REFRESH {
-                        ui.selectable_value(&mut ms, v, format!("{v} ms"));
+                    let mut ms = self.settings.overlay_refresh_ms;
+                    ui.horizontal(|ui| {
+                        ui.label(RichText::new("Refresh").small());
+                        egui::ComboBox::from_id_salt("overlay-refresh").selected_text(format!("{ms} ms")).show_ui(ui, |ui| {
+                            for v in OVERLAY_REFRESH {
+                                ui.selectable_value(&mut ms, v, format!("{v} ms"));
+                            }
+                        });
+                    });
+                    if ms != self.settings.overlay_refresh_ms {
+                        self.settings.overlay_refresh_ms = ms;
+                        crate::overlay::set_refresh_ms(ms);
+                        settings_write(&self.settings);
                     }
-                });
+                    if !crate::overlay::hotkey_ok() {
+                        ui.label(RichText::new("This hotkey is taken by another program: choose another.").small().color(egui::Color32::from_rgb(240, 194, 74)));
+                    }
             });
-            if ms != self.settings.overlay_refresh_ms {
-                self.settings.overlay_refresh_ms = ms;
-                crate::overlay::set_refresh_ms(ms);
-                settings_write(&self.settings);
-            }
-            if !crate::overlay::hotkey_ok() {
-                ui.label(RichText::new("This hotkey is taken by another program: choose another.").small().color(egui::Color32::from_rgb(240, 194, 74)));
-            }
-            if let Some(e) = &self.autostart_error {
-                ui.label(RichText::new(e).small().color(egui::Color32::from_rgb(240, 194, 74)));
-            }
-            let mut auto = self.autostart;
-            if ui
-                .checkbox(&mut auto, "Start with Windows")
-                .on_hover_text(
-                    "Starts PC Info hidden in the tray when you log on, with administrator rights and without a UAC prompt                      (a Task Scheduler task named \"PC Info\"). Turning it on needs PC Info to run as administrator.",
-                )
-                .changed()
-            {
-                match crate::autostart::set(auto) {
-                    Ok(()) => self.autostart_error = None,
-                    Err(e) => self.autostart_error = Some(e),
-                }
-                self.autostart = crate::autostart::is_on();
-            }
-            let tray = ui
-                .checkbox(&mut self.settings.close_to_tray, "Close to tray")
-                .on_hover_text("Closing the window keeps PC Info running in the notification area (USB log, GPU tuning crash protection). Exit from the tray icon's menu.")
-                .changed();
-            let admin = ui
-                .checkbox(&mut self.settings.start_as_admin, "Start as administrator")
-                .on_hover_text("PC Info asks for administrator rights (UAC) when it starts: memory timings, CPU sensors and disk health need them. Declining just starts it without them.")
-                .changed();
-            if tray || admin {
-                settings_write(&self.settings);
-            }
+            ui.add_space(8.0);
+            theme::card(ui, |ui| {
+                ui.label(RichText::new(format!("{} Game sessions", icon::CHART_LINE)).strong().size(16.0));
+                ui.add_space(4.0);
+                    let mut rec = self.settings.record_sessions;
+                    if ui
+                        .checkbox(&mut rec, "Record game sessions")
+                        .on_hover_text("Saves average FPS, 1 % low and temperatures of every game you play for a minute or more, also with the overlay hidden. The list is in Benchmarks › Game sessions.")
+                        .changed()
+                    {
+                        self.settings.record_sessions = rec;
+                        crate::fps_log::set_recording(rec);
+                        settings_write(&self.settings);
+                    }
+            });
         });
     }
 
@@ -441,7 +615,28 @@ impl App {
                 });
             }
             Some((sections, secs)) => {
-                if tab == Tab::Overview {
+                // A device picked in the menu: only its section, with a way back.
+                let sections = match self.focus.clone().filter(|f| f.0 == tab) {
+                    Some((_, title)) if sections.iter().any(|s| s.title == title) => {
+                        let mut all = false;
+                        ui.horizontal(|ui| {
+                            ui.label(RichText::new(format!("{} {}", tab_name(tab), theme::icon::CARET_RIGHT)).color(theme::WEAK));
+                            ui.label(RichText::new(&title).strong());
+                            if ui.small_button("Show all").clicked() {
+                                all = true;
+                            }
+                        });
+                        ui.add_space(4.0);
+                        if all {
+                            self.focus = None;
+                            sections
+                        } else {
+                            std::sync::Arc::new(sections.iter().filter(|s| s.title == title).cloned().collect())
+                        }
+                    }
+                    _ => sections,
+                };
+                if tab == Tab::Overview && self.focus.is_none() {
                     self.checkup(ui);
                     self.gaming_setup(ui);
                 }
@@ -516,9 +711,9 @@ impl App {
             (n, _) => format!("Checkup: {n} thing{} to look at{}", if n == 1 { "" } else { "s" }, if bad > 0 { format!(" ({bad} problem{})", if bad == 1 { "" } else { "s" }) } else { String::new() }),
         };
         let color = if bad > 0 {
-            egui::Color32::from_rgb(230, 90, 80)
+            theme::BAD
         } else if items.is_empty() {
-            egui::Color32::from_rgb(110, 200, 120)
+            theme::GOOD
         } else {
             ui.visuals().warn_fg_color
         };
@@ -529,7 +724,7 @@ impl App {
                 ui.label(RichText::new("Everything the other tabs marked yellow or red, in one place. Click a tab name to see it in context.").weak().small());
                 ui.add_space(4.0);
                 for (tab, name, path, r) in &items {
-                    let c = if r.level == crate::model::Level::Bad { egui::Color32::from_rgb(230, 90, 80) } else { ui.visuals().warn_fg_color };
+                    let c = if r.level == crate::model::Level::Bad { theme::BAD } else { ui.visuals().warn_fg_color };
                     ui.horizontal_wrapped(|ui| {
                         ui.colored_label(c, if r.level == crate::model::Level::Bad { "●" } else { "▲" });
                         if ui.link(*name).on_hover_text(path).clicked() {
@@ -591,7 +786,7 @@ impl App {
         }
         let bad = list.iter().filter(|c| c.good == Some(false)).count();
         let title = if bad == 0 { "Gaming setup: all set".to_string() } else { format!("Gaming setup: {bad} setting{} worth changing", if bad == 1 { "" } else { "s" }) };
-        let color = if bad == 0 { egui::Color32::from_rgb(110, 200, 120) } else { ui.visuals().warn_fg_color };
+        let color = if bad == 0 { theme::GOOD } else { ui.visuals().warn_fg_color };
         let mut reload = false;
         egui::Frame::new().fill(ui.visuals().faint_bg_color).inner_margin(10.0).corner_radius(6.0).show(ui, |ui| {
             ui.set_width(ui.available_width());
@@ -601,7 +796,7 @@ impl App {
                 egui::Grid::new("gaming-grid").num_columns(4).spacing([12.0, 6.0]).show(ui, |ui| {
                     for c in &list {
                         let (mark, col) = match c.good {
-                            Some(true) => ("●", egui::Color32::from_rgb(110, 200, 120)),
+                            Some(true) => ("●", theme::GOOD),
                             Some(false) => ("▲", ui.visuals().warn_fg_color),
                             None => ("○", ui.visuals().weak_text_color()),
                         };
@@ -736,7 +931,8 @@ impl App {
             self.top_bar(ui);
             ui.add_space(2.0);
         });
-        egui::Panel::left("tabs").resizable(false).exact_size(180.0).show(ui, |ui| self.side_bar(ui));
+        let w = if self.settings.nav_collapsed { 58.0 } else { 204.0 };
+        egui::Panel::left("tabs").resizable(false).exact_size(w).frame(egui::Frame::new().fill(theme::BG)).show(ui, |ui| self.side_bar(ui));
         egui::CentralPanel::default().show(ui, |ui| {
             let searching = !self.search.trim().is_empty();
             self.processes_ui.set_active(self.tab == Tab::Processes);
@@ -758,6 +954,7 @@ impl App {
                         self.tab = Tab::Tuning;
                     }
                 }
+                Tab::Settings => self.settings_page(ui),
                 _ if searching => self.search_all(ui),
                 Tab::Tuning => self.tuning_ui.show(ui, &self.sensors),
                 t => self.info_tab(ui, t),
@@ -828,6 +1025,9 @@ pub struct Settings {
     pub overlay_pos: Option<(f32, f32)>,
     #[serde(default = "default_scale")]
     pub overlay_scale: f32,
+    /// The side menu shows icons only.
+    #[serde(default)]
+    pub nav_collapsed: bool,
 }
 
 fn default_scale() -> f32 {
@@ -851,7 +1051,7 @@ fn yes() -> bool {
 
 impl Default for Settings {
     fn default() -> Settings {
-        Settings { close_to_tray: true, start_as_admin: true, overlay_hotkey: default_hotkey(), overlay_refresh_ms: default_refresh(), record_sessions: false, overlay_corner: 0, overlay_pos: None, overlay_scale: 1.0 }
+        Settings { close_to_tray: true, start_as_admin: true, overlay_hotkey: default_hotkey(), overlay_refresh_ms: default_refresh(), record_sessions: false, overlay_corner: 0, overlay_pos: None, overlay_scale: 1.0, nav_collapsed: false }
     }
 }
 

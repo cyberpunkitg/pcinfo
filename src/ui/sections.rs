@@ -7,9 +7,9 @@ pub fn level_color(ui: &Ui, l: Level) -> Option<Color32> {
     let dark = ui.visuals().dark_mode;
     match l {
         Level::Normal => None,
-        Level::Good => Some(if dark { Color32::from_rgb(110, 200, 120) } else { Color32::from_rgb(20, 130, 40) }),
-        Level::Warn => Some(if dark { Color32::from_rgb(240, 190, 70) } else { Color32::from_rgb(170, 110, 0) }),
-        Level::Bad => Some(if dark { Color32::from_rgb(255, 110, 100) } else { Color32::from_rgb(190, 30, 30) }),
+        Level::Good => Some(if dark { super::theme::GOOD } else { Color32::from_rgb(20, 130, 40) }),
+        Level::Warn => Some(if dark { super::theme::WARN } else { Color32::from_rgb(170, 110, 0) }),
+        Level::Bad => Some(if dark { super::theme::BAD } else { Color32::from_rgb(190, 30, 30) }),
     }
 }
 
