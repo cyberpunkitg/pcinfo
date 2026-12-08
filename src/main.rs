@@ -493,6 +493,22 @@ fn hwtest(path: Option<&str>) {
         Ok(h) => put(o, format!("hubs {:02X?}, temperatures {:?}\n", h, sensors::spd::temps(&h))),
         Err(e) => put(o, format!("{e}\n")),
     }
+    put(o, "== boot\n");
+    {
+        let b = collect::boot::section(win::is_admin());
+        for r in &b.rows {
+            put(o, format!("{}: {}\n", r.key, r.value));
+        }
+        if let Some(n) = &b.note {
+            put(o, format!("note: {n}\n"));
+        }
+        for c in &b.children {
+            put(o, format!("{} ({} rows)\n", c.title, c.table.as_ref().map_or(0, |t| t.rows.len())));
+            for r in c.table.iter().flat_map(|t| t.rows.iter().take(5)) {
+                put(o, format!("  {}\n", r.cells.join(" | ")));
+            }
+        }
+    }
     put(o, "== superio\n");
     match pawnio::with_lpc(|l| {
         let regs: Vec<u16> = (0x480..=0x48F).chain(0x490..=0x49F).chain(0x4C0..=0x4DF).chain(0x400..=0x40F).chain(0x550..=0x55F).chain([0x27, 0x150, 0x151, 0x73, 0x74, 0x75, 0x76, 0x77, 0x78, 0x79, 0x7A, 0x7B, 0x7C, 0x7D, 0x7E]).collect();

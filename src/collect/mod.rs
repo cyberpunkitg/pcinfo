@@ -3,6 +3,7 @@
 pub mod bar;
 pub mod battery;
 pub mod board;
+pub mod boot;
 pub mod cpu;
 pub mod d3d;
 pub mod display;

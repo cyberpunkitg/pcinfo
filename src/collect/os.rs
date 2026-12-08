@@ -14,7 +14,7 @@ pub fn collect() -> Vec<Section> {
         s.note("Could not connect to WMI (ROOT\\CIMV2).");
         return vec![s];
     };
-    let mut out = vec![windows_section(&con), settings(&con)];
+    let mut out = vec![windows_section(&con), settings(&con), super::boot::section(crate::win::is_admin())];
     out.push(problems(&con));
     out.extend(drivers(&con));
     out.push(updates(&con));
