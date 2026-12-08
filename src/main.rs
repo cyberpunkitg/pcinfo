@@ -495,10 +495,10 @@ fn hwtest(path: Option<&str>) {
     }
     put(o, "== superio\n");
     match pawnio::with_lpc(|l| {
-        let regs: Vec<u16> = (0x480..=0x48F).chain(0x490..=0x49F).chain(0x4C0..=0x4CF).chain([0x27, 0x73, 0x75, 0x77, 0x79, 0x7B]).collect();
+        let regs: Vec<u16> = (0x480..=0x48F).chain(0x490..=0x49F).chain(0x4C0..=0x4DF).chain(0x400..=0x40F).chain(0x550..=0x55F).chain([0x27, 0x150, 0x151, 0x73, 0x74, 0x75, 0x76, 0x77, 0x78, 0x79, 0x7A, 0x7B, 0x7C, 0x7D, 0x7E]).collect();
         (l.chip, l.port, l.hwm, l.cfg, l.read(&regs).map(|v| regs.iter().zip(v).map(|(r, v)| format!("{r:03X}={v:02X}")).collect::<Vec<_>>().join(" ")))
     }) {
-        Ok((chip, port, hwm, cfg, r)) => put(o, format!("chip 0x{chip:04X} at 0x{port:02X}, HWM base 0x{hwm:X}, CR30/CR28 {cfg:02X?}\n{r:?}\n")),
+        Ok((chip, port, hwm, cfg, r)) => put(o, format!("chip 0x{chip:04X} at 0x{port:02X}, HWM base 0x{hwm:X}, CR30/CR28 {cfg:02X?}, unlocked now: {}\n{r:?}\n", pawnio::UNLOCKED.load(std::sync::atomic::Ordering::Relaxed))),
         Err(e) => put(o, format!("{e}\n")),
     }
     put(o, "== battery\n");

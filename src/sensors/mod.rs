@@ -12,6 +12,7 @@ mod pdh;
 pub mod ping;
 pub mod smu;
 pub mod spd;
+pub mod superio;
 mod sources;
 
 pub(crate) use nvidia::NvidiaSource;

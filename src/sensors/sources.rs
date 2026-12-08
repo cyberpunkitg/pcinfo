@@ -21,6 +21,8 @@ pub fn create() -> (Vec<Box<dyn Source>>, Vec<String>) {
     // set up), and a disk can be slow to answer while it wakes up.
     sources.push(Box::new(Background::spawn("sensors-net", || CountersSource::new(true).map(|c| Box::new(c) as Box<dyn Source>))));
     sources.push(Box::new(Background::spawn("sensors-disk", || Some(Box::new(DriveTempSource::new()) as Box<dyn Source>))));
+    // Motherboard fans, voltages and temperatures from the Nuvoton Super I/O chip (PawnIO, administrator).
+    sources.push(Box::new(Background::spawn("sensors-superio", || crate::sensors::superio::SuperIoSource::new().map(|s| Box::new(s) as Box<dyn Source>))));
     // DDR5 module temperatures from the SPD hubs (AMD chipset SMBus, PawnIO, administrator).
     sources.push(Box::new(Background::spawn("sensors-spd", || crate::sensors::spd::SpdSource::new().map(|s| Box::new(s) as Box<dyn Source>))));
     // Ping to the router (and the internet when turned on), on its own thread: a lost

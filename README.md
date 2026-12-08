@@ -34,7 +34,8 @@ linking to its tab.
 **More sensors**: DDR5 module temperatures from the SPD hubs (AMD chipsets, PawnIO, administrator; read-only SMBus
 transactions under the shared SMBus mutex), laptop battery (charge, charge/discharge power, voltage; health and
 cycle count on the Overview), network latency (ping, jitter and packet loss to the router, and to 1.1.1.1 when
-turned on), and DPC / ISR latency per driver like LatencyMon (Sensors tab, "DPC latency", administrator).
+turned on), motherboard fans, voltages and temperatures from the Nuvoton Super I/O chip (PawnIO, administrator; on
+boards where the BIOS locked the chip's monitor ports, PC Info clears that lock until the next boot), and DPC / ISR latency per driver like LatencyMon (Sensors tab, "DPC latency", administrator).
 
 **Sensors tab tools**: "Record CSV" writes every sensor once per sample to `Documents\PC Info reports` (also while
 in the tray); "Alerts" sends a Windows notification when CPU, GPU, hotspot, VRM or drive temperature, RAM load or

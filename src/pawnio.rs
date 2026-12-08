@@ -432,6 +432,9 @@ impl Drop for Lpc {
     }
 }
 
+/// Whether this run cleared the BIOS's lock on the hardware monitor's ports.
+pub static UNLOCKED: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
 /// Nuvoton chip ID high bytes whose hardware monitor has the NCT6779 layout
 /// (NCT6779D, 6791D, 6792D, 6793D, 6795D, 6796D, 6797D/6798D, 6799D).
 fn nuvoton_6779_family(chip: u16) -> bool {
@@ -499,9 +502,16 @@ impl Lpc {
                     if base == 0 || base == 0xFFFF {
                         return Err("its hardware monitor is turned off".to_string());
                     }
-                    let cfg = (self.sio_inb(0x30)?, self.sio_inb(0x28)?);
+                    let mut cfg = (self.sio_inb(0x30)?, self.sio_inb(0x28)?);
                     if cfg.0 & 1 == 0 {
                         return Err("its hardware monitor is turned off".to_string());
+                    }
+                    // The BIOS locked the monitor's ports (CR28 bit 4). Clearing that one bit is
+                    // the only setting PC Info changes in the chip; it comes back on the next boot.
+                    if cfg.1 & 0x10 != 0 {
+                        self.ex.call(b"ioctl_superio_outb\0", &[0x28, (cfg.1 & !0x10) as u64], &mut [])?;
+                        cfg.1 = self.sio_inb(0x28)?;
+                        UNLOCKED.store(true, std::sync::atomic::Ordering::Relaxed);
                     }
                     Ok((id, port, base & 0xFFF8, cfg))
                 })(),
