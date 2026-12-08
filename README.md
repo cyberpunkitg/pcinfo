@@ -12,6 +12,8 @@ cargo run --release -- --stress cpu 60      # a stress test without a window (se
 cargo run --release -- --stress 3d 600 save # ... and write its HTML report and history entry
 cargo run --release -- --bench cpu memory gpu disk=C  # benchmarks without a window
 cargo run --release -- --bench score gpu=uhd          # ... on the GPU whose name contains "uhd" (also for --stress)
+cargo run --release -- --log 600            # record every sensor to a CSV file for 10 minutes, no window
+cargo run --release -- --latency 30 out.txt # DPC / ISR times per driver for 30 s (administrator)
 ```
 
 `pcinfo --startup` is what the Windows startup entry runs (added only while a GPU preset waits for
@@ -25,6 +27,18 @@ Building needs the MSVC Build Tools (the ADLX shim in `native/` is C++).
 
 Tabs: Overview, Sensors, CPU, GPU, Motherboard & BIOS, PCIe, Storage, Memory, Display (with DDC/CI monitor controls), GPU Tuning (AMD and NVIDIA, presets with crash protection), Stress tests, Benchmarks, Crash history, OS & Drivers, Network & Audio, Peripherals / USB (with a live connect/disconnect log), Processes (live list, details, end process). Plan, architecture and what each later feature
 can and cannot do on this hardware: [ROADMAP.md](ROADMAP.md).
+
+**Checkup** (top of the Overview): every row any tab marked yellow or red, in one list, problems first, each
+linking to its tab.
+
+**More sensors**: DDR5 module temperatures from the SPD hubs (AMD chipsets, PawnIO, administrator; read-only SMBus
+transactions under the shared SMBus mutex), laptop battery (charge, charge/discharge power, voltage; health and
+cycle count on the Overview), network latency (ping, jitter and packet loss to the router, and to 1.1.1.1 when
+turned on), and DPC / ISR latency per driver like LatencyMon (Sensors tab, "DPC latency", administrator).
+
+**Sensors tab tools**: "Record CSV" writes every sensor once per sample to `Documents\PC Info reports` (also while
+in the tray); "Alerts" sends a Windows notification when CPU, GPU, hotspot, VRM or drive temperature, RAM load or
+battery charge stays past a limit (each with its own limit, delay and switch).
 
 **Resizable BAR**: the Motherboard & BIOS tab checks it three ways: the size of the window the BIOS gave the card (any GPU, any Windows: 256 MB means off, a window as large as VRAM means on, and a window placed above 4 GB means Above 4G Decoding is on), Windows' D3D12 GPU upload heaps (Windows 11 24H2+) and AMD Smart Access Memory (ADLX). NVIDIA cards also show their BAR1 size from NVML. When it is off, the tab says what to change (and whether the PC boots in Legacy/CSM mode, which rules it out). The GPU tab lists every PCI memory window of the card.
 
