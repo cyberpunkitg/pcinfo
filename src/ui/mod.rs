@@ -637,11 +637,6 @@ impl App {
                     }
                     _ => sections,
                 };
-                if tab == Tab::Overview && self.focus.is_none() {
-                    self.dashboard(ui, &sections);
-                    self.checkup(ui);
-                    self.gaming_setup(ui);
-                }
                 // The USB connect/disconnect log goes on top of the Peripherals tab.
                 let sections = if tab == Tab::Usb {
                     let mut v = vec![usb_log_section()];
@@ -651,6 +646,11 @@ impl App {
                     sections
                 };
                 smooth::vertical(ui, &id, false, |ui| {
+                    if tab == Tab::Overview && self.focus.is_none() {
+                        self.dashboard(ui, &sections);
+                        self.checkup(ui);
+                        self.gaming_setup(ui);
+                    }
                     let (sensors, display_ui, admin) = (&self.sensors, &mut self.display_ui, self.admin);
                     let mut restart = false;
                     sections::show_sections_ext(ui, &sections, &id, |ui, s| {

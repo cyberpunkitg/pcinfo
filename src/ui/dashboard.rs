@@ -148,7 +148,7 @@ pub fn show(ui: &mut Ui, snap: &[Sensor], now: f64, names: &Names) {
         ui.with_layout(egui::Layout::left_to_right(egui::Align::Min), |ui| {
             ui.spacing_mut().item_spacing.x = gap;
             for c in row {
-                ui.allocate_ui_with_layout(egui::vec2(cw, 150.0), egui::Layout::top_down(egui::Align::Min), |ui| card(ui, c, cw));
+                ui.allocate_ui_with_layout(egui::vec2(cw, 150.0), egui::Layout::top_down(egui::Align::Min), |ui| card(ui, c));
             }
         });
         ui.add_space(gap);
@@ -156,10 +156,10 @@ pub fn show(ui: &mut Ui, snap: &[Sensor], now: f64, names: &Names) {
     ui.ctx().request_repaint_after(std::time::Duration::from_millis(1000));
 }
 
-fn card(ui: &mut Ui, c: &Card, w: f32) {
+fn card(ui: &mut Ui, c: &Card) {
     let stroke = if c.hot { theme::WARN } else { theme::LINE };
     egui::Frame::new().fill(theme::CARD).stroke(egui::Stroke::new(1.0, stroke)).corner_radius(10.0).inner_margin(12.0).show(ui, |ui| {
-        ui.set_width(w - 26.0);
+        ui.set_width(ui.available_width());
         ui.spacing_mut().item_spacing.y = 2.0;
         ui.horizontal(|ui| {
             ui.label(RichText::new(c.icon).size(16.0).color(theme::ACCENT));
@@ -171,16 +171,16 @@ fn card(ui: &mut Ui, c: &Card, w: f32) {
             ui.label(RichText::new(&c.big).size(30.0).strong().color(col));
             ui.label(RichText::new(c.big_label).size(12.0).color(theme::WEAK));
         });
-        sparkline(ui, &c.spark, c.spark_max, w - 26.0);
+        sparkline(ui, &c.spark, c.spark_max, ui.available_width());
         ui.add_space(4.0);
         ui.horizontal_wrapped(|ui| {
             ui.spacing_mut().item_spacing.x = 12.0;
+            // One label per pair, so the wrapping row can move a whole pair to the next line.
             for (k, v) in &c.small {
-                ui.horizontal(|ui| {
-                    ui.spacing_mut().item_spacing.x = 4.0;
-                    ui.label(RichText::new(*k).size(11.0).color(theme::WEAK));
-                    ui.label(RichText::new(v).size(12.5).color(theme::TEXT));
-                });
+                let mut job = egui::text::LayoutJob::default();
+                job.append(k, 0.0, egui::TextFormat { font_id: egui::FontId::proportional(11.0), color: theme::WEAK, valign: egui::Align::Center, ..Default::default() });
+                job.append(v, 4.0, egui::TextFormat { font_id: egui::FontId::proportional(12.5), color: theme::TEXT, valign: egui::Align::Center, ..Default::default() });
+                ui.add(egui::Label::new(job).extend());
             }
         });
     });
