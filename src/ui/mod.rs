@@ -651,8 +651,12 @@ impl App {
                     sections
                 };
                 smooth::vertical(ui, &id, false, |ui| {
-                    let (sensors, display_ui) = (&self.sensors, &mut self.display_ui);
+                    let (sensors, display_ui, admin) = (&self.sensors, &mut self.display_ui, self.admin);
+                    let mut restart = false;
                     sections::show_sections_ext(ui, &sections, &id, |ui, s| {
+                        if tab == Tab::Cpu && s.title == "Temperatures, voltages, power limits" {
+                            restart |= live::cpu_sensors(ui, sensors, admin);
+                        }
                         if tab == Tab::Gpu {
                             live::gpu_metrics(ui, sensors, &s.title);
                         }
@@ -664,6 +668,10 @@ impl App {
                             display_ui.panel(ui, gdi, &s.title);
                         }
                     });
+                    if restart && win::relaunch_as_admin() {
+                        crate::tray::QUITTING.store(true, std::sync::atomic::Ordering::Relaxed);
+                        ui.ctx().send_viewport_cmd(egui::ViewportCommand::Close);
+                    }
                     if tab == Tab::Cpu {
                         live::cpu_cores(ui, &self.sensors, &self.topo);
                     }

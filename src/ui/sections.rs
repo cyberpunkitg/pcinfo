@@ -46,7 +46,7 @@ pub fn show_sections_ext(ui: &mut Ui, sections: &[Section], id_prefix: &str, mut
 
 fn body(ui: &mut Ui, s: &Section, id: &str, open: bool) {
     if let Some(note) = &s.note {
-        ui.label(RichText::new(note).italics().weak());
+        ui.label(RichText::new(note).weak().size(12.5));
     }
     if !s.rows.is_empty() {
         // Long values (instruction lists, hints) wrap instead of running off a narrow window.
