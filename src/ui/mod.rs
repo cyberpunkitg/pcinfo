@@ -156,6 +156,7 @@ impl App {
             },
         );
         crate::fps_log::set_recording(app.settings.record_sessions);
+        crate::overlay::set_layout(app.settings.overlay_corner, app.settings.overlay_pos, app.settings.overlay_scale);
         crate::overlay::start(app.sensors.clone());
         // A task left by a copy of PC Info in another folder now points here.
         std::thread::spawn(crate::autostart::sync);
@@ -270,6 +271,49 @@ impl App {
             }
             if let Some(e) = crate::overlay::error() {
                 ui.label(RichText::new(e).small().weak());
+            }
+            // Where the panel sits: a corner, or where it was dragged; and its size.
+            if let Some(p) = crate::overlay::take_moved() {
+                self.settings.overlay_pos = Some(p);
+                settings_write(&self.settings);
+            }
+            let mut changed = false;
+            ui.horizontal(|ui| {
+                ui.label(RichText::new("Place").small());
+                const PLACES: [&str; 4] = ["Top left", "Top right", "Bottom left", "Bottom right"];
+                let now = if self.settings.overlay_pos.is_some() { "Dragged" } else { PLACES[self.settings.overlay_corner.min(3) as usize] };
+                egui::ComboBox::from_id_salt("overlay-place").width(74.0).selected_text(now).show_ui(ui, |ui| {
+                    for (i, p) in PLACES.iter().enumerate() {
+                        if ui.selectable_label(self.settings.overlay_pos.is_none() && self.settings.overlay_corner == i as u8, *p).clicked() {
+                            self.settings.overlay_corner = i as u8;
+                            self.settings.overlay_pos = None;
+                            changed = true;
+                        }
+                    }
+                });
+                let moving = crate::overlay::moving();
+                if ui
+                    .small_button(if moving { "Done" } else { "Move" })
+                    .on_hover_text("Shows the overlay and lets you drag it anywhere with the mouse; press Done when it is where you want it.")
+                    .clicked()
+                {
+                    crate::overlay::set_moving(!moving);
+                }
+            });
+            ui.horizontal(|ui| {
+                ui.label(RichText::new("Size").small());
+                egui::ComboBox::from_id_salt("overlay-size").width(70.0).selected_text(format!("{:.0} %", self.settings.overlay_scale * 100.0)).show_ui(ui, |ui| {
+                    for k in [0.75f32, 1.0, 1.25, 1.5, 2.0] {
+                        if ui.selectable_label((self.settings.overlay_scale - k).abs() < 0.01, format!("{:.0} %", k * 100.0)).clicked() {
+                            self.settings.overlay_scale = k;
+                            changed = true;
+                        }
+                    }
+                });
+            });
+            if changed {
+                crate::overlay::set_layout(self.settings.overlay_corner, self.settings.overlay_pos, self.settings.overlay_scale);
+                settings_write(&self.settings);
             }
             let mut rec = self.settings.record_sessions;
             if ui
@@ -657,6 +701,18 @@ pub struct Settings {
     /// Record game sessions (FPS history) while the overlay is hidden too.
     #[serde(default)]
     pub record_sessions: bool,
+    /// Overlay corner: 0 top left, 1 top right, 2 bottom left, 3 bottom right.
+    #[serde(default)]
+    pub overlay_corner: u8,
+    /// A dragged position (shares of the free room), instead of the corner.
+    #[serde(default)]
+    pub overlay_pos: Option<(f32, f32)>,
+    #[serde(default = "default_scale")]
+    pub overlay_scale: f32,
+}
+
+fn default_scale() -> f32 {
+    1.0
 }
 
 /// Overlay refresh intervals to choose from (ms).
@@ -676,7 +732,7 @@ fn yes() -> bool {
 
 impl Default for Settings {
     fn default() -> Settings {
-        Settings { close_to_tray: true, start_as_admin: true, overlay_hotkey: default_hotkey(), overlay_refresh_ms: default_refresh(), record_sessions: false }
+        Settings { close_to_tray: true, start_as_admin: true, overlay_hotkey: default_hotkey(), overlay_refresh_ms: default_refresh(), record_sessions: false, overlay_corner: 0, overlay_pos: None, overlay_scale: 1.0 }
     }
 }
 

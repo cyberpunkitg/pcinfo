@@ -21,6 +21,39 @@ use windows::Win32::Graphics::Gdi::{GetMonitorInfoW, MONITOR_DEFAULTTONEAREST, M
 use windows::Win32::UI::WindowsAndMessaging::{GetClientRect, GetForegroundWindow, GetWindowThreadProcessId};
 
 static ON: AtomicBool = AtomicBool::new(false);
+/// Layout chosen in the side panel, applied by the overlay thread.
+static LAYOUT: Mutex<Option<pcinfo_overlay::window::Config>> = Mutex::new(None);
+static MOVE: AtomicBool = AtomicBool::new(false);
+static MOVE_APPLIED: AtomicBool = AtomicBool::new(false);
+
+/// Corner (0 top left, 1 top right, 2 bottom left, 3 bottom right), dragged position, size.
+pub fn set_layout(corner: u8, pos: Option<(f32, f32)>, scale: f32) {
+    use pcinfo_overlay::window::{Config, Corner};
+    let corner = match corner {
+        1 => Corner::TopRight,
+        2 => Corner::BottomLeft,
+        3 => Corner::BottomRight,
+        _ => Corner::TopLeft,
+    };
+    *LAYOUT.lock().unwrap_or_else(|e| e.into_inner()) = Some(Config { corner, pos, scale, ..Config::default() });
+}
+
+/// Move mode (drag the panel); turns the overlay on so there is something to drag.
+pub fn set_moving(on: bool) {
+    if on {
+        set_on(true);
+    }
+    MOVE.store(on, Ordering::Relaxed);
+}
+
+pub fn moving() -> bool {
+    MOVE.load(Ordering::Relaxed)
+}
+
+/// Where the user dragged the panel, once (to remember it).
+pub fn take_moved() -> Option<(f32, f32)> {
+    pcinfo_overlay::window::take_moved()
+}
 static REFRESH_MS: AtomicU32 = AtomicU32::new(250);
 /// The game's monitor (GDI name) and what its driver said about VRR.
 static VRR: Mutex<(String, Option<VrrNow>)> = Mutex::new((String::new(), None));
@@ -192,6 +225,13 @@ fn run(sensors: crate::sensors::Shared) {
         if let Some(h) = wanted.filter(|h| *h != hotkey) {
             overlay.set_hotkey(&h);
             hotkey = h;
+        }
+        if let Some(c) = LAYOUT.lock().unwrap_or_else(|e| e.into_inner()).take() {
+            overlay.set_config(c);
+        }
+        let mv = MOVE.load(Ordering::Relaxed) && is_on();
+        if mv != MOVE_APPLIED.swap(mv, Ordering::Relaxed) {
+            overlay.set_move_mode(mv);
         }
         let on = is_on();
         if !on && shown {

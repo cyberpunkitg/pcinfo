@@ -8,7 +8,7 @@
 //! overlay is not visible (borderless / windowed is).
 
 use crate::frames::Stats;
-use std::sync::atomic::{AtomicIsize, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicIsize, Ordering};
 use std::sync::{Arc, Mutex};
 use windows::Win32::Foundation::*;
 use windows::Win32::Graphics::Gdi::*;
@@ -68,17 +68,31 @@ pub struct Config {
     pub opacity: u8,
     /// 1.0 = 100 %.
     pub scale: f32,
+    /// A place the user dragged the panel to, instead of the corner: the share (0-1) of the
+    /// free room left and above it on the monitor, so it stays put across resolutions.
+    pub pos: Option<(f32, f32)>,
 }
 
 impl Default for Config {
     fn default() -> Config {
-        Config { corner: Corner::TopLeft, opacity: 200, scale: 1.0 }
+        Config { corner: Corner::TopLeft, opacity: 200, scale: 1.0, pos: None }
     }
+}
+
+/// While true the panel takes the mouse and can be dragged.
+static MOVING: AtomicBool = AtomicBool::new(false);
+/// Where the user dropped the panel last (taken by the app to remember it).
+static MOVED: Mutex<Option<(f32, f32)>> = Mutex::new(None);
+
+/// The position from the last drag, once.
+pub fn take_moved() -> Option<(f32, f32)> {
+    MOVED.lock().unwrap_or_else(|e| e.into_inner()).take()
 }
 
 const WM_REDRAW: u32 = WM_APP + 1;
 const WM_SHOW: u32 = WM_APP + 2;
 const WM_HOTKEY_SET: u32 = WM_APP + 3;
+const WM_MOVEMODE: u32 = WM_APP + 4;
 const HOTKEY_ID: i32 = 1;
 
 /// Hotkeys to choose from. Ctrl+Shift+O is AMD Software's own overlay, Alt+Z NVIDIA's,
@@ -196,6 +210,11 @@ impl Overlay {
         self.post(WM_REDRAW, 0);
     }
 
+    /// Move mode: the panel stops letting clicks through and can be dragged with the mouse.
+    pub fn set_move_mode(&self, on: bool) {
+        self.post(WM_MOVEMODE, on as usize);
+    }
+
     pub fn set_config(&self, c: Config) {
         *self.shared.config.lock().unwrap_or_else(|e| e.into_inner()) = c;
         self.post(WM_REDRAW, 0);
@@ -228,6 +247,38 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) 
         WM_REDRAW => {
             if unsafe { IsWindowVisible(hwnd) }.as_bool() {
                 redraw(hwnd);
+            }
+            LRESULT(0)
+        }
+        WM_MOVEMODE => {
+            let on = wp.0 != 0;
+            MOVING.store(on, Ordering::SeqCst);
+            unsafe {
+                let ex = GetWindowLongPtrW(hwnd, GWL_EXSTYLE);
+                let t = WS_EX_TRANSPARENT.0 as isize;
+                SetWindowLongPtrW(hwnd, GWL_EXSTYLE, if on { ex & !t } else { ex | t });
+                let _ = SetWindowPos(hwnd, None, 0, 0, 0, 0, SWP_FRAMECHANGED | SWP_NOMOVE | SWP_NOSIZE | SWP_NOZORDER | SWP_NOACTIVATE);
+            }
+            LAST.with(|l| *l.borrow_mut() = None);
+            redraw(hwnd);
+            LRESULT(0)
+        }
+        // In move mode the whole panel is a title bar: Windows drags it.
+        WM_NCHITTEST if MOVING.load(Ordering::SeqCst) => LRESULT(HTCAPTION as isize),
+        WM_EXITSIZEMOVE => {
+            unsafe {
+                let mut r = RECT::default();
+                let _ = GetWindowRect(hwnd, &mut r);
+                let mon = MonitorFromWindow(hwnd, MONITOR_DEFAULTTONEAREST);
+                let mut mi = MONITORINFO { cbSize: size_of::<MONITORINFO>() as u32, ..Default::default() };
+                let _ = GetMonitorInfoW(mon, &mut mi);
+                let m = mi.rcMonitor;
+                let share = |pos: i32, lo: i32, room: i32| if room > 0 { ((pos - lo) as f32 / room as f32).clamp(0.0, 1.0) } else { 0.0 };
+                let p = (share(r.left, m.left, (m.right - m.left) - (r.right - r.left)), share(r.top, m.top, (m.bottom - m.top) - (r.bottom - r.top)));
+                if let Some(s) = SHARED.lock().unwrap().clone() {
+                    s.config.lock().unwrap_or_else(|e| e.into_inner()).pos = Some(p);
+                }
+                *MOVED.lock().unwrap_or_else(|e| e.into_inner()) = Some(p);
             }
             LRESULT(0)
         }
@@ -408,7 +459,10 @@ fn text(dc: HDC, f: HFONT, x: i32, y: i32, rgb: u32, s: &str) -> i32 {
 /// Nothing happens when neither the values, the settings nor the monitor changed.
 fn redraw(hwnd: HWND) {
     let Some(shared) = SHARED.lock().unwrap().clone() else { return };
-    let data = shared.data.lock().unwrap_or_else(|e| e.into_inner()).clone();
+    let mut data = shared.data.lock().unwrap_or_else(|e| e.into_inner()).clone();
+    if MOVING.load(Ordering::SeqCst) {
+        data.footer = "Drag this panel · press Done in PC Info".into();
+    }
     let cfg = *shared.config.lock().unwrap_or_else(|e| e.into_inner());
     let mon = unsafe { MonitorFromWindow(GetForegroundWindow(), MONITOR_DEFAULTTOPRIMARY) };
     let key = (data, cfg, mon.0 as isize);
@@ -578,19 +632,26 @@ fn place(hwnd: HWND, c: &Canvas, cfg: &Config, mon: HMONITOR) {
         let _ = GetMonitorInfoW(mon, &mut mi);
         let r = mi.rcMonitor;
         let m = s(12);
-        let x = match cfg.corner {
-            Corner::TopLeft | Corner::BottomLeft => r.left + m,
-            _ => r.right - w - m,
-        };
-        let y = match cfg.corner {
-            Corner::TopLeft | Corner::TopRight => r.top + m,
-            _ => r.bottom - h - m,
+        let (x, y) = match cfg.pos {
+            Some((fx, fy)) => (r.left + ((r.right - r.left - w).max(0) as f32 * fx).round() as i32, r.top + ((r.bottom - r.top - h).max(0) as f32 * fy).round() as i32),
+            None => (
+                match cfg.corner {
+                    Corner::TopLeft | Corner::BottomLeft => r.left + m,
+                    _ => r.right - w - m,
+                },
+                match cfg.corner {
+                    Corner::TopLeft | Corner::TopRight => r.top + m,
+                    _ => r.bottom - h - m,
+                },
+            ),
         };
         let pos = POINT { x, y };
+        // While being dragged the panel stays where the mouse put it.
+        let moving = MOVING.load(Ordering::SeqCst) && IsWindowVisible(hwnd).as_bool();
         let size = SIZE { cx: w, cy: h };
         let src = POINT::default();
         let blend = BLENDFUNCTION { BlendOp: AC_SRC_OVER as u8, SourceConstantAlpha: 255, AlphaFormat: AC_SRC_ALPHA as u8, ..Default::default() };
-        let _ = UpdateLayeredWindow(hwnd, None, Some(&pos), Some(&size), Some(c.dc), Some(&src), COLORREF(0), Some(&blend), ULW_ALPHA);
+        let _ = UpdateLayeredWindow(hwnd, None, if moving { None } else { Some(&pos) }, Some(&size), Some(c.dc), Some(&src), COLORREF(0), Some(&blend), ULW_ALPHA);
     }
     keep_topmost(hwnd, false);
 }
