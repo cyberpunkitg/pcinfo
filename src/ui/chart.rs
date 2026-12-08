@@ -25,6 +25,7 @@ pub fn unit_color(u: Unit) -> Color32 {
         Unit::MHz => Color32::from_rgb(184, 58, 122),
         Unit::Percent => Color32::from_rgb(40, 150, 136),
         Unit::Bytes | Unit::BytesPerSec => Color32::from_rgb(100, 88, 210),
+        Unit::Microsecond => Color32::from_rgb(200, 80, 70),
     }
 }
 

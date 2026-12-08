@@ -33,6 +33,7 @@ pub enum Unit {
     Millivolt,
     Volt,
     Ampere,
+    Microsecond,
 }
 
 impl Unit {
@@ -48,6 +49,7 @@ impl Unit {
             Unit::Millivolt => "mV",
             Unit::Volt => "V",
             Unit::Ampere => "A",
+            Unit::Microsecond => "µs",
         }
     }
 
@@ -63,6 +65,7 @@ impl Unit {
             Unit::Millivolt => format!("{v:.0} mV"),
             Unit::Volt => format!("{v:.3} V"),
             Unit::Ampere => format!("{v:.1} A"),
+            Unit::Microsecond => format!("{v:.0} µs"),
         }
     }
 }

@@ -9,6 +9,7 @@ mod ddc;
 mod export;
 mod fan_curve;
 mod hw;
+mod latency;
 mod model;
 mod nvapi;
 mod nvml;
@@ -26,7 +27,7 @@ mod ui;
 mod win;
 
 fn main() -> eframe::Result {
-    const CLI: [&str; 8] = ["--dump", "--hwtest", "--stress", "--bench", "--export", "--startup", "--fps", "--log"];
+    const CLI: [&str; 9] = ["--dump", "--hwtest", "--stress", "--bench", "--export", "--startup", "--fps", "--log", "--latency"];
     let gui = !std::env::args().any(|a| CLI.contains(&a.as_str()));
     crash::install(gui);
     // `pcinfo --dump`: print every tab as JSON and a few sensor samples, no window.
@@ -47,6 +48,13 @@ fn main() -> eframe::Result {
         let secs = args.get(i + 1).and_then(|a| a.parse::<u64>().ok()).unwrap_or(10);
         let file = args.iter().skip(i + 1).find(|a| a.parse::<u64>().is_err() && !a.starts_with("--")).cloned();
         fps_cli(secs, file.as_deref());
+        return Ok(());
+    }
+    // `pcinfo --latency [seconds] [file]`: DPC / ISR times per driver (administrator).
+    if let Some(i) = args.iter().position(|a| a == "--latency") {
+        let secs = args.get(i + 1).and_then(|a| a.parse::<u64>().ok()).unwrap_or(10);
+        let file = args.iter().skip(i + 1).find(|a| a.parse::<u64>().is_err() && !a.starts_with("--")).cloned();
+        latency_cli(secs, file.as_deref());
         return Ok(());
     }
     // `pcinfo --log [seconds]`: record every sensor to a CSV file, no window.
@@ -154,6 +162,8 @@ fn main() -> eframe::Result {
     }));
     // Fans run by PC Info go back to the driver's automatic control.
     fan_curve::stop_all();
+    // A kernel trace session would outlive the process otherwise.
+    latency::stop();
     if let Err(e) = &r {
         let log = crash::write("renderer failed", &format!("{renderer}: {e}"));
         // The GPU renderer (Direct3D 12 / Vulkan through wgpu) did not start: old graphics
@@ -263,6 +273,42 @@ fn bartest() -> String {
         );
     }
     out
+}
+
+/// Measures DPC / ISR times for `secs` seconds and prints the drivers, longest first.
+fn latency_cli(secs: u64, file: Option<&str>) {
+    #[cfg(not(debug_assertions))]
+    unsafe {
+        let _ = windows::Win32::System::Console::AttachConsole(u32::MAX);
+    }
+    let mut out = String::new();
+    match latency::start() {
+        Err(e) => out += &format!("could not measure: {e}
+"),
+        Ok(()) => {
+            let mut worst = (0.0f64, 0.0f64);
+            for _ in 0..secs {
+                std::thread::sleep(std::time::Duration::from_secs(1));
+                let (d, i, nd, ni) = latency::take_window();
+                worst = (worst.0.max(d.unwrap_or(0.0)), worst.1.max(i.unwrap_or(0.0)));
+                out += &format!("DPC max {:>7.1} us ({nd}/s)  ISR max {:>7.1} us ({ni}/s)
+", d.unwrap_or(0.0), i.unwrap_or(0.0));
+            }
+            latency::stop();
+            out += &format!("
+longest: DPC {:.1} us, ISR {:.1} us
+
+", worst.0, worst.1);
+            for d in latency::top(15) {
+                out += &format!("{:<28} {:?}  max {:>8.1} us  avg {:>6.1} us  {:>8} calls  {:>8.1} ms total
+", d.driver, d.kind, d.max_us, d.avg_us, d.count, d.total_ms);
+            }
+        }
+    }
+    print!("{out}");
+    if let Some(f) = file {
+        let _ = std::fs::write(f, &out);
+    }
 }
 
 /// Records the sensors for `secs` seconds into a CSV file and prints where it went.

@@ -34,6 +34,9 @@ pub struct SensorsUi {
     csv_note: Option<String>,
     /// The alert settings being edited while the Alerts window is open.
     alerts: Option<crate::sensors::alerts::Settings>,
+    /// The DPC / ISR window is open; Some(error) when measuring could not start.
+    latency_open: bool,
+    latency_error: Option<String>,
 }
 
 /// Fast lookup of the current sensors by id.
@@ -81,7 +84,7 @@ impl SensorsUi {
         let start_page = args.iter().position(|a| a == "--page").and_then(|i| args.get(i + 1)).map(|s| s.to_lowercase());
         let view = if start_page.as_deref().is_some_and(|p| p == "custom" || p == "combined") { View::Custom } else { View::Devices };
         let combined = start_page.as_deref() == Some("combined");
-        SensorsUi { selected, window_secs: 60.0, view, device: "cpu".into(), combined, cpu_name, vram_total, start_page, csv_note: None, alerts: None }
+        SensorsUi { selected, window_secs: 60.0, view, device: "cpu".into(), combined, cpu_name, vram_total, start_page, csv_note: None, alerts: None, latency_open: false, latency_error: None }
     }
 
     pub fn show(&mut self, ui: &mut Ui, store: &Shared, filter: &str, topo: &Topology) {
@@ -168,11 +171,81 @@ impl SensorsUi {
                     None => Some(crate::sensors::alerts::settings()),
                 };
             }
+            let label = if crate::latency::running() { "⏱ DPC latency (measuring)" } else { "⏱ DPC latency…" };
+            if ui
+                .button(label)
+                .on_hover_text("Which drivers hold the CPU too long in DPCs and interrupts (the cause of audio crackle and micro-stutter), like LatencyMon. Needs administrator rights.")
+                .clicked()
+            {
+                self.latency_open = !self.latency_open;
+            }
             if let Some(n) = &self.csv_note {
                 ui.label(RichText::new(n).weak().small());
             }
         });
         self.alerts_window(ui.ctx());
+        self.latency_window(ui.ctx());
+    }
+
+    fn latency_window(&mut self, ctx: &egui::Context) {
+        use crate::latency;
+        if !self.latency_open {
+            return;
+        }
+        let mut open = true;
+        egui::Window::new("DPC / ISR latency").open(&mut open).default_width(620.0).show(ctx, |ui| {
+            ui.label(
+                RichText::new(
+                    "Drivers run deferred procedure calls (DPCs) and interrupt routines (ISRs) ahead of every program. One that takes too long                      delays audio, input and frames on that CPU. Under 500 µs is fine, over 2000 µs causes drop-outs.                      Measure while the problem happens (game, music, network load).",
+                )
+                .weak(),
+            );
+            ui.horizontal(|ui| {
+                if latency::running() {
+                    if ui.button("⏹ Stop").clicked() {
+                        latency::stop();
+                    }
+                    ui.label(RichText::new("measuring; the longest values also show as sensors (DPC / ISR latency)").weak());
+                } else if ui.button("▶ Start measuring").clicked() {
+                    self.latency_error = latency::start().err();
+                }
+            });
+            if let Some(e) = &self.latency_error {
+                ui.colored_label(ui.visuals().warn_fg_color, e);
+            }
+            let top = latency::top(15);
+            if top.is_empty() {
+                return;
+            }
+            ui.add_space(6.0);
+            egui::Grid::new("latency-top").num_columns(6).striped(true).spacing([14.0, 4.0]).show(ui, |ui| {
+                for h in ["Driver", "Kind", "Longest", "Average", "Calls", "Total"] {
+                    ui.label(RichText::new(h).weak().small());
+                }
+                ui.end_row();
+                for d in &top {
+                    ui.label(&d.driver);
+                    ui.label(match d.kind {
+                        latency::Kind::Dpc => "DPC",
+                        latency::Kind::Isr => "ISR",
+                    });
+                    let c = match latency::rating(d.max_us) {
+                        crate::model::Level::Good => egui::Color32::from_rgb(110, 200, 120),
+                        crate::model::Level::Warn => ui.visuals().warn_fg_color,
+                        _ => egui::Color32::from_rgb(230, 90, 80),
+                    };
+                    ui.colored_label(c, format!("{:.0} µs", d.max_us));
+                    ui.label(format!("{:.1} µs", d.avg_us));
+                    ui.label(d.count.to_string());
+                    ui.label(format!("{:.1} ms", d.total_ms));
+                    ui.end_row();
+                }
+            });
+            ui.ctx().request_repaint_after(std::time::Duration::from_secs(1));
+        });
+        if !open {
+            self.latency_open = false;
+        }
     }
 
     fn alerts_window(&mut self, ctx: &egui::Context) {
