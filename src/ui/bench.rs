@@ -91,12 +91,12 @@ impl BenchUi {
             self.results(ui);
             ui.add_space(10.0);
             super::theme::card(ui, |ui| {
-                ui.visuals_mut().faint_bg_color = super::theme::STRIPE;
+                ui.visuals_mut().faint_bg_color = super::theme::p().stripe;
                 game_sessions(ui);
             });
             ui.add_space(10.0);
             super::theme::card(ui, |ui| {
-                ui.visuals_mut().faint_bg_color = super::theme::STRIPE;
+                ui.visuals_mut().faint_bg_color = super::theme::p().stripe;
                 self.history_list(ui);
             });
         });
@@ -209,7 +209,7 @@ impl BenchUi {
             let base = self.compare.get(&k).copied().filter(|i| mine.contains(i) && *i != cur).or(before);
             let r = &hist[cur];
             super::theme::card(ui, |ui| {
-                ui.visuals_mut().faint_bg_color = super::theme::STRIPE;
+                ui.visuals_mut().faint_bg_color = super::theme::p().stripe;
                 ui.set_min_width(ui.available_width());
                 ui.horizontal_wrapped(|ui| {
                     ui.label(RichText::new(k.label()).size(17.0).strong());

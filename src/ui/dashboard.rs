@@ -157,19 +157,19 @@ pub fn show(ui: &mut Ui, snap: &[Sensor], now: f64, names: &Names) {
 }
 
 fn card(ui: &mut Ui, c: &Card) {
-    let stroke = if c.hot { theme::WARN } else { theme::LINE };
-    egui::Frame::new().fill(theme::CARD).stroke(egui::Stroke::new(1.0, stroke)).corner_radius(10.0).inner_margin(12.0).show(ui, |ui| {
+    let stroke = if c.hot { theme::p().warn } else { theme::p().line };
+    egui::Frame::new().fill(theme::p().card).stroke(egui::Stroke::new(1.0, stroke)).corner_radius(10.0).inner_margin(12.0).show(ui, |ui| {
         ui.set_width(ui.available_width());
         ui.spacing_mut().item_spacing.y = 2.0;
         ui.horizontal(|ui| {
-            ui.label(RichText::new(c.icon).size(16.0).color(theme::ACCENT));
-            ui.label(RichText::new(&c.title).size(12.0).strong().color(theme::WEAK));
+            ui.label(RichText::new(c.icon).size(16.0).color(theme::p().accent));
+            ui.label(RichText::new(&c.title).size(12.0).strong().color(theme::p().weak));
         });
-        ui.add(egui::Label::new(RichText::new(&c.name).size(13.5).color(theme::TEXT)).truncate()).on_hover_text(&c.name);
+        ui.add(egui::Label::new(RichText::new(&c.name).size(13.5).color(theme::p().text)).truncate()).on_hover_text(&c.name);
         ui.horizontal(|ui| {
-            let col = if c.hot { theme::WARN } else { theme::TEXT };
+            let col = if c.hot { theme::p().warn } else { theme::p().text };
             ui.label(RichText::new(&c.big).size(30.0).strong().color(col));
-            ui.label(RichText::new(c.big_label).size(12.0).color(theme::WEAK));
+            ui.label(RichText::new(c.big_label).size(12.0).color(theme::p().weak));
         });
         sparkline(ui, &c.spark, c.spark_max, ui.available_width());
         ui.add_space(4.0);
@@ -178,8 +178,8 @@ fn card(ui: &mut Ui, c: &Card) {
             // One label per pair, so the wrapping row can move a whole pair to the next line.
             for (k, v) in &c.small {
                 let mut job = egui::text::LayoutJob::default();
-                job.append(k, 0.0, egui::TextFormat { font_id: egui::FontId::proportional(11.0), color: theme::WEAK, valign: egui::Align::Center, ..Default::default() });
-                job.append(v, 4.0, egui::TextFormat { font_id: egui::FontId::proportional(12.5), color: theme::TEXT, valign: egui::Align::Center, ..Default::default() });
+                job.append(k, 0.0, egui::TextFormat { font_id: egui::FontId::proportional(11.0), color: theme::p().weak, valign: egui::Align::Center, ..Default::default() });
+                job.append(v, 4.0, egui::TextFormat { font_id: egui::FontId::proportional(12.5), color: theme::p().text, valign: egui::Align::Center, ..Default::default() });
                 ui.add(egui::Label::new(job).extend());
             }
         });
@@ -189,7 +189,7 @@ fn card(ui: &mut Ui, c: &Card) {
 fn sparkline(ui: &mut Ui, pts: &[[f64; 2]], max: f64, w: f32) {
     let (rect, _) = ui.allocate_exact_size(egui::vec2(w, 34.0), egui::Sense::hover());
     let p = ui.painter();
-    p.line_segment([rect.left_bottom(), rect.right_bottom()], egui::Stroke::new(1.0, theme::LINE));
+    p.line_segment([rect.left_bottom(), rect.right_bottom()], egui::Stroke::new(1.0, theme::p().line));
     if pts.len() < 2 {
         return;
     }
@@ -202,7 +202,8 @@ fn sparkline(ui: &mut Ui, pts: &[[f64; 2]], max: f64, w: f32) {
     };
     let line: Vec<egui::Pos2> = pts.iter().map(at).collect();
     // Fill under the line.
-    let fill = Color32::from_rgba_unmultiplied(0xe8, 0x2a, 0x3a, 38);
+    let c = theme::p().chart;
+    let fill = Color32::from_rgba_unmultiplied(c.r(), c.g(), c.b(), 40);
     let mut mesh = egui::Mesh::default();
     for (i, q) in line.iter().enumerate() {
         mesh.colored_vertex(*q, fill);
@@ -214,5 +215,5 @@ fn sparkline(ui: &mut Ui, pts: &[[f64; 2]], max: f64, w: f32) {
         }
     }
     p.add(mesh);
-    p.add(egui::Shape::line(line, egui::Stroke::new(1.6, theme::ACCENT)));
+    p.add(egui::Shape::line(line, egui::Stroke::new(1.6, c)));
 }

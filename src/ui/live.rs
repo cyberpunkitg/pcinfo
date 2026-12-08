@@ -15,8 +15,8 @@ pub fn cpu_cores(ui: &mut Ui, store: &Shared, topo: &Topology) {
 }
 
 fn cores_body(ui: &mut Ui, list: &[Sensor], topo: &Topology) {
-    ui.visuals_mut().faint_bg_color = super::theme::STRIPE;
-    ui.label(RichText::new("Per core (live)").size(19.0).color(super::theme::TEXT));
+    ui.visuals_mut().faint_bg_color = super::theme::p().stripe;
+    ui.label(RichText::new("Per core (live)").size(19.0).color(super::theme::p().text));
     ui.label(RichText::new("Effective clock and load of each thread, from Windows performance counters.").weak());
     egui::Grid::new("cpu-live").num_columns(4).striped(true).spacing([24.0, 3.0]).show(ui, |ui| {
         for h in ["Core", "Threads", "Effective clock", "Load"] {
@@ -102,23 +102,23 @@ pub fn cpu_sensors(ui: &mut Ui, store: &Shared, admin: bool) -> bool {
         let mut restart = false;
         ui.horizontal(|ui| {
             if admin {
-                ui.label(RichText::new("No readings yet: the PawnIO driver is not installed or this CPU is not supported.").color(super::theme::WARN));
+                ui.label(RichText::new("No readings yet: the PawnIO driver is not installed or this CPU is not supported.").color(super::theme::p().warn));
             } else {
-                ui.label(RichText::new("Needs administrator rights to read the CPU's sensors.").color(super::theme::WARN));
+                ui.label(RichText::new("Needs administrator rights to read the CPU's sensors.").color(super::theme::p().warn));
                 restart = ui.button(format!("{} Restart as administrator", super::theme::icon::SHIELD_CHECK)).clicked();
             }
         });
         ui.add_space(4.0);
         return restart;
     }
-    ui.visuals_mut().faint_bg_color = super::theme::STRIPE;
+    ui.visuals_mut().faint_bg_color = super::theme::p().stripe;
     egui::Grid::new("cpu-sensors-live").num_columns(4).striped(true).spacing([24.0, 3.0]).show(ui, |ui| {
         for h in ["", "Now", "Min", "Max"] {
             ui.label(RichText::new(h).weak());
         }
         ui.end_row();
         for s in &rows {
-            ui.label(RichText::new(&s.name).color(super::theme::WEAK));
+            ui.label(RichText::new(&s.name).color(super::theme::p().weak));
             ui.label(RichText::new(s.unit.format(s.value)).monospace().strong());
             ui.label(RichText::new(s.unit.format(s.min)).monospace());
             ui.label(RichText::new(s.unit.format(s.max)).monospace());
@@ -130,9 +130,9 @@ pub fn cpu_sensors(ui: &mut Ui, store: &Shared, admin: bool) -> bool {
         ui.label(RichText::new("Against the limits").strong());
         for (name, s, lim) in limits {
             let share = (s.value / lim).clamp(0.0, 1.0) as f32;
-            let col = if share >= 0.95 { super::theme::WARN } else { super::theme::ACCENT };
+            let col = if share >= 0.95 { super::theme::p().warn } else { super::theme::p().accent };
             ui.horizontal(|ui| {
-                ui.add_sized([190.0, 18.0], egui::Label::new(RichText::new(name).color(super::theme::WEAK)));
+                ui.add_sized([190.0, 18.0], egui::Label::new(RichText::new(name).color(super::theme::p().weak)));
                 ui.add(egui::ProgressBar::new(share).desired_width(220.0).fill(col));
                 ui.label(RichText::new(format!("{} of {} ({:.0}%)", s.unit.format(s.value), s.unit.format(lim), share * 100.0)).monospace());
             });

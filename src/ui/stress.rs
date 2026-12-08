@@ -1255,13 +1255,13 @@ fn top_bar(ui: &mut Ui, snap: &[Sensor], run: Option<&Run>, topo: &Topology) {
             ui.end_row();
         }
         let r = egui::Frame::new()
-            .fill(super::theme::CARD)
-            .stroke(egui::Stroke::new(1.0, super::theme::LINE))
+            .fill(super::theme::p().card)
+            .stroke(egui::Stroke::new(1.0, super::theme::p().line))
             .corner_radius(8.0)
             .inner_margin(egui::Margin::symmetric(10, 5))
             .show(ui, |ui| {
                 ui.horizontal(|ui| {
-                    ui.label(RichText::new(title).strong().color(super::theme::ACCENT));
+                    ui.label(RichText::new(title).strong().color(super::theme::p().accent));
                     ui.add_space(4.0);
                     add(ui);
                 });

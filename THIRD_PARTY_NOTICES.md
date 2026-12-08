@@ -98,3 +98,9 @@ Ryzen 7 9850X3D. No code from either project is used.
 - egui-phosphor: https://github.com/amPerl/egui-phosphor, MIT OR Apache-2.0 (used under MIT).
 - Phosphor Icons (the embedded font, Regular weight): https://github.com/phosphor-icons/core, MIT License,
   Copyright (c) 2023 Phosphor Icons.
+
+## image 0.25 (JPEG and PNG decoding for the background picture)
+
+- image: https://github.com/image-rs/image, MIT OR Apache-2.0 (used under MIT).
+- zune-jpeg: https://github.com/etemesi254/zune-image, MIT OR Apache-2.0 OR Zlib (used under MIT).
+- png: https://github.com/image-rs/image-png, MIT OR Apache-2.0 (used under MIT).

@@ -7,9 +7,9 @@ pub fn level_color(ui: &Ui, l: Level) -> Option<Color32> {
     let dark = ui.visuals().dark_mode;
     match l {
         Level::Normal => None,
-        Level::Good => Some(if dark { super::theme::GOOD } else { Color32::from_rgb(20, 130, 40) }),
-        Level::Warn => Some(if dark { super::theme::WARN } else { Color32::from_rgb(170, 110, 0) }),
-        Level::Bad => Some(if dark { super::theme::BAD } else { Color32::from_rgb(190, 30, 30) }),
+        Level::Good => Some(if dark { super::theme::p().good } else { Color32::from_rgb(20, 130, 40) }),
+        Level::Warn => Some(if dark { super::theme::p().warn } else { Color32::from_rgb(170, 110, 0) }),
+        Level::Bad => Some(if dark { super::theme::p().bad } else { Color32::from_rgb(190, 30, 30) }),
     }
 }
 
@@ -23,19 +23,19 @@ pub fn show_sections_ext(ui: &mut Ui, sections: &[Section], id_prefix: &str, mut
     use super::theme;
     for (i, s) in sections.iter().enumerate() {
         egui::Frame::new()
-            .fill(theme::CARD)
-            .stroke(egui::Stroke::new(1.0, theme::LINE))
+            .fill(theme::p().card)
+            .stroke(egui::Stroke::new(1.0, theme::p().line))
             .corner_radius(10.0)
             .inner_margin(egui::Margin { left: 16, right: 14, top: 12, bottom: 12 })
             .show(ui, |ui| {
                 ui.set_width(ui.available_width());
                 // Stripes of the grids must differ from the card itself.
-                ui.visuals_mut().faint_bg_color = theme::STRIPE;
+                ui.visuals_mut().faint_bg_color = theme::p().stripe;
                 // Heading: an accent bar and a larger title.
                 let (bar, _) = ui.allocate_exact_size(egui::vec2(ui.available_width(), 26.0), egui::Sense::hover());
                 let p = ui.painter();
-                p.rect_filled(egui::Rect::from_min_size(bar.min + egui::vec2(-16.0, 3.0), egui::vec2(4.0, 20.0)), 2.0, theme::ACCENT);
-                p.text(bar.left_center(), egui::Align2::LEFT_CENTER, &s.title, egui::FontId::proportional(19.0), theme::TEXT);
+                p.rect_filled(egui::Rect::from_min_size(bar.min + egui::vec2(-16.0, 3.0), egui::vec2(4.0, 20.0)), 2.0, theme::p().accent);
+                p.text(bar.left_center(), egui::Align2::LEFT_CENTER, &s.title, egui::FontId::proportional(19.0), theme::p().text);
                 ui.add_space(4.0);
                 after_title(ui, s);
                 body(ui, s, &format!("{id_prefix}/{i}"), true);
@@ -56,8 +56,8 @@ fn body(ui: &mut Ui, s: &Section, id: &str, open: bool) {
             |ui| {
                 for r in &s.rows {
                     // Top-aligned like the value cell, so multi-line values line up with their key.
-                    ui.vertical(|ui| ui.add(egui::Label::new(RichText::new(&r.key).color(super::theme::WEAK)).extend()));
-                    let mut text = RichText::new(&r.value).color(super::theme::TEXT);
+                    ui.vertical(|ui| ui.add(egui::Label::new(RichText::new(&r.key).color(super::theme::p().weak)).extend()));
+                    let mut text = RichText::new(&r.value).color(super::theme::p().text);
                     if let Some(c) = level_color(ui, r.level) {
                         text = text.color(c);
                     }

@@ -278,7 +278,7 @@ impl TuningUi {
             }
             ui.add_space(10.0);
             super::theme::card(ui, |ui| {
-                ui.visuals_mut().faint_bg_color = super::theme::STRIPE;
+                ui.visuals_mut().faint_bg_color = super::theme::p().stripe;
                 live::gpu_metrics(ui, sensors, tuner.adapter());
             });
             ui.add_space(6.0);

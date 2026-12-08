@@ -80,19 +80,19 @@ fn sub_item(ui: &mut Ui, title: &str, selected: bool) -> egui::Response {
     let p = ui.painter();
     let inner = rect.shrink2(egui::vec2(6.0, 1.0));
     if selected {
-        p.rect_filled(inner, 5.0, theme::ACCENT_DIM);
+        p.rect_filled(inner, 5.0, theme::p().accent_dim);
     } else if resp.hovered() {
-        p.rect_filled(inner, 5.0, theme::CARD);
+        p.rect_filled(inner, 5.0, theme::p().card);
     }
     // The tree line.
     let x = inner.min.x + 20.0;
-    p.line_segment([egui::pos2(x, rect.min.y), egui::pos2(x, rect.max.y)], egui::Stroke::new(1.0, theme::LINE));
-    p.line_segment([egui::pos2(x, rect.center().y), egui::pos2(x + 8.0, rect.center().y)], egui::Stroke::new(1.0, theme::LINE));
+    p.line_segment([egui::pos2(x, rect.min.y), egui::pos2(x, rect.max.y)], egui::Stroke::new(1.0, theme::p().line));
+    p.line_segment([egui::pos2(x, rect.center().y), egui::pos2(x + 8.0, rect.center().y)], egui::Stroke::new(1.0, theme::p().line));
     // "Disk 0: CT1000P310SSD8 (1.00 TB)" → "CT1000P310SSD8 (1.00 TB)".
     let short = title.split_once(": ").filter(|(a, _)| a.len() <= 8).map_or(title, |(_, b)| b);
     let max = ((rect.width() - 50.0) / 6.6) as usize;
     let shown = if short.chars().count() > max { format!("{}…", short.chars().take(max - 1).collect::<String>()) } else { short.to_string() };
-    let fg = if selected || resp.hovered() { theme::TEXT } else { theme::WEAK };
+    let fg = if selected || resp.hovered() { theme::p().text } else { theme::p().weak };
     p.text(egui::pos2(x + 13.0, rect.center().y), egui::Align2::LEFT_CENTER, shown, egui::FontId::proportional(12.5), fg);
     resp.on_hover_text(title)
 }
@@ -108,14 +108,14 @@ fn nav_item(ui: &mut Ui, icon: &str, label: &str, selected: bool, collapsed: boo
     let p = ui.painter();
     let inner = rect.shrink2(egui::vec2(6.0, 1.0));
     if selected {
-        p.rect_filled(inner, 6.0, theme::CARD_HI);
-        p.rect_filled(egui::Rect::from_min_size(inner.min + egui::vec2(0.0, 6.0), egui::vec2(3.0, h - 14.0)), 2.0, theme::ACCENT);
+        p.rect_filled(inner, 6.0, theme::p().card_hi);
+        p.rect_filled(egui::Rect::from_min_size(inner.min + egui::vec2(0.0, 6.0), egui::vec2(3.0, h - 14.0)), 2.0, theme::p().accent);
     } else if resp.hovered() {
-        p.rect_filled(inner, 6.0, theme::CARD);
+        p.rect_filled(inner, 6.0, theme::p().card);
     }
-    let fg = if selected { theme::TEXT } else if resp.hovered() { theme::TEXT } else { theme::WEAK };
+    let fg = if selected { theme::p().text } else if resp.hovered() { theme::p().text } else { theme::p().weak };
     let icon_x = if collapsed { rect.center().x } else { inner.min.x + 20.0 };
-    p.text(egui::pos2(icon_x, rect.center().y), egui::Align2::CENTER_CENTER, icon, egui::FontId::proportional(18.0), if selected { theme::ACCENT } else { fg });
+    p.text(egui::pos2(icon_x, rect.center().y), egui::Align2::CENTER_CENTER, icon, egui::FontId::proportional(18.0), if selected { theme::p().accent } else { fg });
     if !collapsed {
         p.text(egui::pos2(inner.min.x + 40.0, rect.center().y), egui::Align2::LEFT_CENTER, label, egui::FontId::proportional(14.0), fg);
     }
@@ -189,6 +189,9 @@ pub struct App {
     bench_ui: bench::BenchUi,
     /// Close to tray, start as administrator.
     settings: Settings,
+    background: theme::Background,
+    /// Theme and "picture behind" the style was last built for.
+    applied_look: (String, bool),
     /// "Start with Windows": whether the logon task exists, and why changing it failed.
     autostart: bool,
     autostart_error: Option<String>,
@@ -204,7 +207,10 @@ pub struct App {
 impl App {
     pub fn new(cc: &eframe::CreationContext<'_>) -> Self {
         let ctx = cc.egui_ctx.clone();
-        theme::apply(&ctx);
+        let saved = settings_read();
+        theme::apply(&ctx, &saved.theme, !saved.background.is_empty());
+        let mut background = theme::Background::new();
+        background.set(&ctx, &saved.background, saved.background_dim);
         // egui glides for up to 0.3 s after each wheel notch, which reads as lag; keep it short.
         ctx.all_styles_mut(|s| s.scroll_animation = egui::style::ScrollAnimation { points_per_second: 3000.0, duration: egui::Rangef::new(0.05, 0.12) });
         // Remember the GPU tuning state for crash history (reads the driver, writes only the log).
@@ -243,7 +249,9 @@ impl App {
             stress_ui: stress::StressUi::new(),
             bench_ui: bench::BenchUi::new(),
             export_msg: None,
-            settings: settings_read(),
+            applied_look: (saved.theme.clone(), !saved.background.is_empty()),
+            background,
+            settings: saved,
             autostart: crate::autostart::is_on(),
             autostart_error: None,
             hide_in: if std::env::args().any(|a| a == crate::autostart::TRAY_ARG) { 2 } else { 0 },
@@ -384,9 +392,10 @@ impl App {
         ui.horizontal(|ui| {
             ui.add_space(if collapsed { 8.0 } else { 12.0 });
             if !collapsed {
-                ui.label(RichText::new(icon::CPU).size(22.0).color(theme::ACCENT));
-                ui.label(RichText::new("PC Info").size(18.0).strong().color(theme::TEXT));
-                ui.label(RichText::new(env!("CARGO_PKG_VERSION")).small().color(theme::WEAK));
+                let (mark, color) = theme::brand_icon();
+                ui.label(RichText::new(mark).size(22.0).color(color));
+                ui.label(RichText::new("PC Info").size(18.0).strong().color(theme::p().text));
+                ui.label(RichText::new(env!("CARGO_PKG_VERSION")).small().color(theme::p().weak));
             }
             ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                 ui.add_space(6.0);
@@ -407,7 +416,7 @@ impl App {
                     ui.add_space(8.0);
                     ui.horizontal(|ui| {
                         ui.add_space(14.0);
-                        ui.label(RichText::new(group).size(10.5).strong().color(theme::WEAK));
+                        ui.label(RichText::new(group).size(10.5).strong().color(theme::p().weak));
                     });
                 }
                 for &t in tabs {
@@ -455,6 +464,58 @@ impl App {
         smooth::vertical(ui, "settings-page", false, |ui| {
             ui.add_space(4.0);
             ui.heading(format!("{} Settings", icon::GEAR_SIX));
+            ui.add_space(8.0);
+            theme::card(ui, |ui| {
+                ui.label(RichText::new(format!("{} Appearance", icon::PALETTE)).strong().size(16.0));
+                ui.add_space(4.0);
+                let mut changed = false;
+                ui.horizontal(|ui| {
+                    ui.label("Theme");
+                    for (key, label) in theme::THEMES {
+                        if ui.selectable_label(self.settings.theme == key, label).clicked() && self.settings.theme != key {
+                            self.settings.theme = key.to_string();
+                            changed = true;
+                        }
+                    }
+                });
+                ui.horizontal(|ui| {
+                    ui.label("Background picture");
+                    if self.settings.background.is_empty() {
+                        ui.label(RichText::new("none").weak());
+                    } else {
+                        let name = std::path::Path::new(&self.settings.background).file_name().map(|f| f.to_string_lossy().to_string()).unwrap_or_default();
+                        ui.label(name).on_hover_text(&self.settings.background);
+                    }
+                    if ui.button(format!("{} Choose…", icon::IMAGE)).clicked()
+                        && let Some(path) = theme::pick_picture()
+                    {
+                        self.settings.background = path;
+                        changed = true;
+                    }
+                    if !self.settings.background.is_empty() && ui.button("Remove").clicked() {
+                        self.settings.background.clear();
+                        changed = true;
+                    }
+                });
+                if let Some(e) = &self.background.error {
+                    ui.label(RichText::new(format!("Could not open the picture: {e}")).small().color(theme::p().warn));
+                }
+                if !self.settings.background.is_empty() {
+                    ui.horizontal(|ui| {
+                        ui.label("Picture visibility");
+                        let mut show = 1.0 - self.settings.background_dim;
+                        if ui.add(egui::Slider::new(&mut show, 0.1..=0.8).show_value(false)).on_hover_text("Lower keeps text easier to read").changed() {
+                            self.settings.background_dim = 1.0 - show;
+                            changed = true;
+                        }
+                    });
+                }
+                ui.label(RichText::new("The picture stays on this PC: PC Info only remembers where it is.").weak().small());
+                if changed {
+                    self.background.set(ui.ctx(), &self.settings.background, self.settings.background_dim);
+                    settings_write(&self.settings);
+                }
+            });
             ui.add_space(8.0);
             theme::card(ui, |ui| {
                 ui.label(RichText::new(format!("{} Startup", icon::POWER)).strong().size(16.0));
@@ -621,7 +682,7 @@ impl App {
                     Some((_, title)) if sections.iter().any(|s| s.title == title) => {
                         let mut all = false;
                         ui.horizontal(|ui| {
-                            ui.label(RichText::new(format!("{} {}", tab_name(tab), theme::icon::CARET_RIGHT)).color(theme::WEAK));
+                            ui.label(RichText::new(format!("{} {}", tab_name(tab), theme::icon::CARET_RIGHT)).color(theme::p().weak));
                             ui.label(RichText::new(&title).strong());
                             if ui.small_button("Show all").clicked() {
                                 all = true;
@@ -721,9 +782,9 @@ impl App {
             (n, _) => format!("Checkup: {n} thing{} to look at{}", if n == 1 { "" } else { "s" }, if bad > 0 { format!(" ({bad} problem{})", if bad == 1 { "" } else { "s" }) } else { String::new() }),
         };
         let color = if bad > 0 {
-            theme::BAD
+            theme::p().bad
         } else if items.is_empty() {
-            theme::GOOD
+            theme::p().good
         } else {
             ui.visuals().warn_fg_color
         };
@@ -734,7 +795,7 @@ impl App {
                 ui.label(RichText::new("Everything the other tabs marked yellow or red, in one place. Click a tab name to see it in context.").weak().small());
                 ui.add_space(4.0);
                 for (tab, name, path, r) in &items {
-                    let c = if r.level == crate::model::Level::Bad { theme::BAD } else { ui.visuals().warn_fg_color };
+                    let c = if r.level == crate::model::Level::Bad { theme::p().bad } else { ui.visuals().warn_fg_color };
                     ui.horizontal_wrapped(|ui| {
                         ui.colored_label(c, if r.level == crate::model::Level::Bad { "●" } else { "▲" });
                         if ui.link(*name).on_hover_text(path).clicked() {
@@ -811,7 +872,7 @@ impl App {
         }
         let bad = list.iter().filter(|c| c.good == Some(false)).count();
         let title = if bad == 0 { "Gaming setup: all set".to_string() } else { format!("Gaming setup: {bad} setting{} worth changing", if bad == 1 { "" } else { "s" }) };
-        let color = if bad == 0 { theme::GOOD } else { ui.visuals().warn_fg_color };
+        let color = if bad == 0 { theme::p().good } else { ui.visuals().warn_fg_color };
         let mut reload = false;
         egui::Frame::new().fill(ui.visuals().faint_bg_color).inner_margin(10.0).corner_radius(6.0).show(ui, |ui| {
             ui.set_width(ui.available_width());
@@ -821,7 +882,7 @@ impl App {
                 egui::Grid::new("gaming-grid").num_columns(4).spacing([12.0, 6.0]).show(ui, |ui| {
                     for c in &list {
                         let (mark, col) = match c.good {
-                            Some(true) => ("●", theme::GOOD),
+                            Some(true) => ("●", theme::p().good),
                             Some(false) => ("▲", ui.visuals().warn_fg_color),
                             None => ("○", ui.visuals().weak_text_color()),
                         };
@@ -933,6 +994,12 @@ impl eframe::App for App {
 
 impl App {
     fn draw(&mut self, ui: &mut Ui) {
+        let look = (self.settings.theme.clone(), self.background.active());
+        if look != self.applied_look {
+            theme::apply(ui.ctx(), &look.0, look.1);
+            self.applied_look = look;
+        }
+        self.background.paint(ui.ctx());
         self.display_ui.tick(ui.ctx());
         if self.hide_in > 0 {
             self.hide_in -= 1;
@@ -957,7 +1024,7 @@ impl App {
             ui.add_space(2.0);
         });
         let w = if self.settings.nav_collapsed { 58.0 } else { 204.0 };
-        egui::Panel::left("tabs").resizable(false).exact_size(w).frame(egui::Frame::new().fill(theme::BG)).show(ui, |ui| self.side_bar(ui));
+        egui::Panel::left("tabs").resizable(false).exact_size(w).frame(egui::Frame::new().fill(theme::p().side)).show(ui, |ui| self.side_bar(ui));
         egui::CentralPanel::default().show(ui, |ui| {
             let searching = !self.search.trim().is_empty();
             self.processes_ui.set_active(self.tab == Tab::Processes);
@@ -1053,6 +1120,23 @@ pub struct Settings {
     /// The side menu shows icons only.
     #[serde(default)]
     pub nav_collapsed: bool,
+    /// "red" or "snow".
+    #[serde(default = "default_theme")]
+    pub theme: String,
+    /// A picture behind the window (a path on this PC), empty for none.
+    #[serde(default)]
+    pub background: String,
+    /// How much the theme colour covers the picture, 0..1.
+    #[serde(default = "default_dim")]
+    pub background_dim: f32,
+}
+
+fn default_theme() -> String {
+    "red".into()
+}
+
+fn default_dim() -> f32 {
+    0.6
 }
 
 fn default_scale() -> f32 {
@@ -1076,7 +1160,7 @@ fn yes() -> bool {
 
 impl Default for Settings {
     fn default() -> Settings {
-        Settings { close_to_tray: true, start_as_admin: true, overlay_hotkey: default_hotkey(), overlay_refresh_ms: default_refresh(), record_sessions: false, overlay_corner: 0, overlay_pos: None, overlay_scale: 1.0, nav_collapsed: false }
+        Settings { close_to_tray: true, start_as_admin: true, overlay_hotkey: default_hotkey(), overlay_refresh_ms: default_refresh(), record_sessions: false, overlay_corner: 0, overlay_pos: None, overlay_scale: 1.0, nav_collapsed: false, theme: default_theme(), background: String::new(), background_dim: default_dim() }
     }
 }
 
