@@ -171,6 +171,14 @@ impl SensorsUi {
                     None => Some(crate::sensors::alerts::settings()),
                 };
             }
+            let mut ps = crate::sensors::ping::settings();
+            if ui
+                .checkbox(&mut ps.internet, format!("Ping {}", ps.host))
+                .on_hover_text("Also ping an internet host once a second (the router is always pinged): latency, jitter and packet loss show under Network latency.")
+                .changed()
+            {
+                crate::sensors::ping::set_settings(ps);
+            }
             let label = if crate::latency::running() { "⏱ DPC latency (measuring)" } else { "⏱ DPC latency…" };
             if ui
                 .button(label)

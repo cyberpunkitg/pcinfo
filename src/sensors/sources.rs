@@ -23,6 +23,9 @@ pub fn create() -> (Vec<Box<dyn Source>>, Vec<String>) {
     sources.push(Box::new(Background::spawn("sensors-disk", || Some(Box::new(DriveTempSource::new()) as Box<dyn Source>))));
     // DDR5 module temperatures from the SPD hubs (AMD chipset SMBus, PawnIO, administrator).
     sources.push(Box::new(Background::spawn("sensors-spd", || crate::sensors::spd::SpdSource::new().map(|s| Box::new(s) as Box<dyn Source>))));
+    // Ping to the router (and the internet when turned on), on its own thread: a lost
+    // packet waits up to a second.
+    sources.push(Box::new(Background::spawn("sensors-ping", || Some(Box::new(crate::sensors::ping::PingSource::new()) as Box<dyn Source>))));
     // DPC / ISR times while the user measures them (Sensors tab).
     sources.push(Box::new(crate::latency::LatencySource));
     // Laptop batteries (none on a desktop: the thread ends at once).

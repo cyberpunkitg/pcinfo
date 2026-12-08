@@ -9,6 +9,7 @@ pub mod csvlog;
 pub mod intel;
 mod nvidia;
 mod pdh;
+pub mod ping;
 pub mod smu;
 pub mod spd;
 mod sources;
@@ -35,6 +36,7 @@ pub enum Unit {
     Volt,
     Ampere,
     Microsecond,
+    Millisecond,
 }
 
 impl Unit {
@@ -51,6 +53,7 @@ impl Unit {
             Unit::Volt => "V",
             Unit::Ampere => "A",
             Unit::Microsecond => "µs",
+            Unit::Millisecond => "ms",
         }
     }
 
@@ -67,6 +70,7 @@ impl Unit {
             Unit::Volt => format!("{v:.3} V"),
             Unit::Ampere => format!("{v:.1} A"),
             Unit::Microsecond => format!("{v:.0} µs"),
+            Unit::Millisecond => format!("{v:.1} ms"),
         }
     }
 }
