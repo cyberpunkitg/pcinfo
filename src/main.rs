@@ -104,6 +104,10 @@ fn main() -> eframe::Result {
     // Started again while a copy waits hidden in the tray: bring that one back instead.
     // (Not when this process is the OpenGL restart below: the window of the copy that
     // started it may still exist, hidden, for a moment.)
+    // An older build hidden in the tray is closed first, so a new build really starts.
+    if std::env::var_os("PCINFO_RELAUNCHED").is_none() {
+        tray::replace_older_instance();
+    }
     if std::env::var_os("PCINFO_RELAUNCHED").is_none() && tray::show_other_instance() {
         return Ok(());
     }

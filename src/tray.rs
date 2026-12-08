@@ -127,6 +127,52 @@ pub fn show_other_instance() -> bool {
     false
 }
 
+/// When a copy started before this exe was built waits hidden in the tray (an older build,
+/// e.g. after an update), closes it so this one takes over instead of showing the old one.
+/// Returns true if it closed one. Its tray icon is removed first (WM_CLOSE to the tray
+/// window), then the process ends.
+pub fn replace_older_instance() -> bool {
+    use windows::Win32::Foundation::{CloseHandle, FILETIME};
+    use windows::Win32::System::Threading::{GetProcessTimes, OpenProcess, PROCESS_QUERY_LIMITED_INFORMATION};
+    let Some(built) = std::env::current_exe().ok().and_then(|p| std::fs::metadata(p).ok()?.modified().ok()) else { return false };
+    let me = std::process::id();
+    let started = |pid: u32| -> Option<std::time::SystemTime> {
+        unsafe {
+            let h = OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, false, pid).ok()?;
+            let (mut c, mut e, mut k, mut u) = (FILETIME::default(), FILETIME::default(), FILETIME::default(), FILETIME::default());
+            let ok = GetProcessTimes(h, &mut c, &mut e, &mut k, &mut u).is_ok();
+            let _ = CloseHandle(h);
+            ok.then_some(())?;
+            // FILETIME: 100 ns since 1601.
+            let t = ((c.dwHighDateTime as u64) << 32 | c.dwLowDateTime as u64) / 10;
+            let unix = t.checked_sub(11_644_473_600_000_000)?;
+            Some(std::time::UNIX_EPOCH + std::time::Duration::from_micros(unix))
+        }
+    };
+    let mut closed = false;
+    for (w, pid) in pcinfo_windows() {
+        if pid == me || unsafe { IsWindowVisible(w) }.as_bool() || !started(pid).is_some_and(|t| t < built) {
+            continue;
+        }
+        unsafe {
+            let mut h = FindWindowExW(None, None, PCWSTR::null(), w!("PC Info tray")).ok();
+            while let Some(t) = h {
+                let mut p = 0u32;
+                GetWindowThreadProcessId(t, Some(&mut p));
+                if p == pid {
+                    let _ = PostMessageW(Some(t), WM_CLOSE, WPARAM(0), LPARAM(0));
+                }
+                h = FindWindowExW(None, Some(t), PCWSTR::null(), w!("PC Info tray")).ok();
+            }
+        }
+        std::thread::sleep(std::time::Duration::from_millis(400));
+        if crate::procs::terminate(pid).is_ok() {
+            closed = true;
+        }
+    }
+    closed
+}
+
 pub fn hide_main() {
     if let Some(w) = main_window() {
         unsafe {
