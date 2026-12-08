@@ -4,6 +4,7 @@
 //! temperatures, memory status, AMD GPUs (ADLX), NVIDIA GPUs (NVML), AMD CPUs (PawnIO,
 //! SMU table). All GPU sources use the same sensor names, `gpu.<adapter name>.<key>`.
 
+pub mod alerts;
 pub mod csvlog;
 pub mod intel;
 mod nvidia;
@@ -217,6 +218,7 @@ pub fn start(on_sample: impl Fn() + Send + 'static) -> Shared {
                     st.last_sample = t;
                     st.snapshot = Arc::new(st.sensors.clone());
                     csvlog::sample(&st.sensors);
+                    alerts::check(&st.sensors, t);
                     st.interval
                 };
                 on_sample();

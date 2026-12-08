@@ -11,7 +11,7 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::OnceLock;
 use windows::Win32::Foundation::{HWND, LPARAM, LRESULT, POINT, WPARAM};
 use windows::Win32::System::LibraryLoader::GetModuleHandleW;
-use windows::Win32::UI::Shell::{NIF_ICON, NIF_MESSAGE, NIF_TIP, NIM_ADD, NIM_DELETE, NIM_MODIFY, NOTIFYICONDATAW, Shell_NotifyIconW};
+use windows::Win32::UI::Shell::{NIF_ICON, NIF_INFO, NIF_MESSAGE, NIF_TIP, NIIF_WARNING, NIM_ADD, NIM_DELETE, NIM_MODIFY, NOTIFYICONDATAW, Shell_NotifyIconW};
 use windows::Win32::UI::WindowsAndMessaging::*;
 use windows::core::{HSTRING, PCWSTR, w};
 
@@ -279,6 +279,21 @@ pub fn start(on_exit: impl Fn() + Send + Sync + 'static, tip: impl Fn() -> Strin
             }
         })
         .expect("spawn tray thread");
+}
+
+/// A Windows notification from the tray icon (alerts). Nothing happens without the icon.
+pub fn notify(title: &str, text: &str) {
+    let Some(&h) = TRAY_HWND.get() else { return };
+    let mut d = nid(HWND(h as _));
+    d.uFlags = NIF_INFO;
+    d.dwInfoFlags = NIIF_WARNING;
+    let t: Vec<u16> = title.encode_utf16().take(d.szInfoTitle.len() - 1).collect();
+    d.szInfoTitle[..t.len()].copy_from_slice(&t);
+    let b: Vec<u16> = text.encode_utf16().take(d.szInfo.len() - 1).collect();
+    d.szInfo[..b.len()].copy_from_slice(&b);
+    unsafe {
+        let _ = Shell_NotifyIconW(NIM_MODIFY, &d);
+    }
 }
 
 /// Removes the icon now (on exit; works from any thread, so no ghost icon is left).

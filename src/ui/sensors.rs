@@ -32,6 +32,8 @@ pub struct SensorsUi {
     start_page: Option<String>,
     /// Where the CSV recording went or why it did not start.
     csv_note: Option<String>,
+    /// The alert settings being edited while the Alerts window is open.
+    alerts: Option<crate::sensors::alerts::Settings>,
 }
 
 /// Fast lookup of the current sensors by id.
@@ -79,7 +81,7 @@ impl SensorsUi {
         let start_page = args.iter().position(|a| a == "--page").and_then(|i| args.get(i + 1)).map(|s| s.to_lowercase());
         let view = if start_page.as_deref().is_some_and(|p| p == "custom" || p == "combined") { View::Custom } else { View::Devices };
         let combined = start_page.as_deref() == Some("combined");
-        SensorsUi { selected, window_secs: 60.0, view, device: "cpu".into(), combined, cpu_name, vram_total, start_page, csv_note: None }
+        SensorsUi { selected, window_secs: 60.0, view, device: "cpu".into(), combined, cpu_name, vram_total, start_page, csv_note: None, alerts: None }
     }
 
     pub fn show(&mut self, ui: &mut Ui, store: &Shared, filter: &str, topo: &Topology) {
@@ -111,7 +113,8 @@ impl SensorsUi {
     }
 
     fn toolbar(&mut self, ui: &mut Ui, store: &Shared, interval: Duration) {
-        ui.horizontal(|ui| {
+        // Wraps onto a second line on narrow windows.
+        ui.horizontal_wrapped(|ui| {
             ui.selectable_value(&mut self.view, View::Devices, "Devices");
             ui.selectable_value(&mut self.view, View::Custom, "Custom sensors");
             ui.separator();
@@ -158,10 +161,65 @@ impl SensorsUi {
                     }
                 }
             }
+            ui.separator();
+            if ui.button("🔔 Alerts…").on_hover_text("Windows notifications when a temperature or load stays past a limit.").clicked() {
+                self.alerts = match self.alerts {
+                    Some(_) => None,
+                    None => Some(crate::sensors::alerts::settings()),
+                };
+            }
             if let Some(n) = &self.csv_note {
                 ui.label(RichText::new(n).weak().small());
             }
         });
+        self.alerts_window(ui.ctx());
+    }
+
+    fn alerts_window(&mut self, ctx: &egui::Context) {
+        use crate::sensors::alerts::{self, RULES};
+        let Some(edit) = &mut self.alerts else { return };
+        let mut open = true;
+        let mut changed = false;
+        egui::Window::new("Alerts").open(&mut open).resizable(false).collapsible(false).show(ctx, |ui| {
+            ui.label(RichText::new("A notification from the tray icon when a sensor stays past its limit (at most once per 10 minutes each). Works while PC Info runs, also hidden in the tray.").weak());
+            ui.add_space(6.0);
+            egui::Grid::new("alert-rules").num_columns(4).spacing([12.0, 6.0]).show(ui, |ui| {
+                for h in ["", "Sensor", "Limit", "For"] {
+                    ui.label(RichText::new(h).weak().small());
+                }
+                ui.end_row();
+                for r in &RULES {
+                    let mut s = edit.get(r);
+                    let before = s;
+                    ui.checkbox(&mut s.on, "");
+                    ui.label(r.label);
+                    ui.horizontal(|ui| {
+                        ui.label(if r.above { "above" } else { "below" });
+                        ui.add(egui::DragValue::new(&mut s.limit).range(0.0..=150.0).speed(1.0).suffix(format!(" {}", r.unit)));
+                    });
+                    ui.add(egui::DragValue::new(&mut s.secs).range(0..=600).suffix(" s"));
+                    if s != before {
+                        edit.0.insert(r.key.to_string(), s);
+                        changed = true;
+                    }
+                    ui.end_row();
+                }
+            });
+            let recent = alerts::recent();
+            if !recent.is_empty() {
+                ui.add_space(8.0);
+                ui.label(RichText::new("Latest").strong());
+                for (t, text) in recent.iter().rev().take(8) {
+                    ui.label(RichText::new(format!("{t}  {text}")).small());
+                }
+            }
+        });
+        if changed {
+            alerts::set_settings(edit.clone());
+        }
+        if !open {
+            self.alerts = None;
+        }
     }
 
     // -----------------------------------------------------------------------
