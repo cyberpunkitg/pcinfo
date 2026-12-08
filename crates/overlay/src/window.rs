@@ -50,6 +50,8 @@ pub struct Data {
     pub rows: Vec<Row>,
     /// The last line, dimmed: the game's process and resolution.
     pub footer: String,
+    /// Leave out the frame time chart.
+    pub hide_chart: bool,
 }
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug, Default)]
@@ -71,11 +73,13 @@ pub struct Config {
     /// A place the user dragged the panel to, instead of the corner: the share (0-1) of the
     /// free room left and above it on the monitor, so it stays put across resolutions.
     pub pos: Option<(f32, f32)>,
+    /// The colour of the side bar, labels and chart bars (0xRRGGBB).
+    pub accent: u32,
 }
 
 impl Default for Config {
     fn default() -> Config {
-        Config { corner: Corner::TopLeft, opacity: 200, scale: 1.0, pos: None }
+        Config { corner: Corner::TopLeft, opacity: 200, scale: 1.0, pos: None, accent: ACCENT }
     }
 }
 
@@ -518,14 +522,16 @@ fn paint_with(data: &Data, cfg: &Config, fonts: &Fonts, canvas: &mut Option<Canv
         (s(14) + longest + s(14)).max(s(280))
     };
     let row_h = s(19);
-    let height = s(8 + 48 + 6 + 36 + 8) + row_h * data.rows.len() as i32 + s(22);
+    let chart_h = if data.hide_chart { 0 } else { s(36 + 8) };
+    let height = s(8 + 48 + 6) + chart_h + row_h * data.rows.len() as i32 + s(22);
+    let accent = cfg.accent;
     if canvas.as_ref().is_none_or(|c| c.w != width || c.h != height) {
         *canvas = None;
         *canvas = Canvas::new(width, height);
     }
     let Some(c) = canvas.as_mut() else { return false };
     c.rect(0, 0, width, height, BG);
-    c.rect(0, 0, s(4), height, ACCENT);
+    c.rect(0, 0, s(4), height, accent);
     unsafe {
         SetBkMode(c.dc, TRANSPARENT);
     }
@@ -556,9 +562,11 @@ fn paint_with(data: &Data, cfg: &Config, fonts: &Fonts, canvas: &mut Option<Canv
     }
     // Frame time chart: one bar per frame, newest on the right. The scale follows the
     // frame times (steady frames fill about half), hitches (twice the usual) are red.
-    let (gx, gy, gw, gh) = (x0, s(56), width - x0 - s(10), s(36));
-    c.rect(gx, gy, gw, gh, PANEL);
-    if let Some(f) = &data.frames {
+    let (gx, gy, gw, gh) = (x0, s(56), width - x0 - s(10), if data.hide_chart { 0 } else { s(36) });
+    if !data.hide_chart {
+        c.rect(gx, gy, gw, gh, PANEL);
+    }
+    if let Some(f) = data.frames.as_ref().filter(|_| !data.hide_chart) {
         let hist = &f.history_ms;
         let mut sorted = hist.clone();
         sorted.sort_by(|a, b| a.partial_cmp(b).unwrap_or(std::cmp::Ordering::Equal));
@@ -570,16 +578,16 @@ fn paint_with(data: &Data, cfg: &Config, fonts: &Fonts, canvas: &mut Option<Canv
         for (i, &ms) in hist[hist.len() - n..].iter().enumerate() {
             let x = gx + gw - n as i32 + i as i32;
             let bar = ((ms / top) * gh as f32).round().clamp(1.0, gh as f32) as i32;
-            let rgb = if ms > usual * 2.0 { BAD } else { ACCENT };
+            let rgb = if ms > usual * 2.0 { BAD } else { accent };
             for y in gy + gh - bar..gy + gh {
                 px[(y * cw + x) as usize] = rgb;
             }
         }
     }
     // Sensor rows.
-    let mut y = gy + gh + s(8);
+    let mut y = if data.hide_chart { gy } else { gy + gh + s(8) };
     for r in &data.rows {
-        text(c.dc, bold, x0, y, ACCENT, &r.label);
+        text(c.dc, bold, x0, y, accent, &r.label);
         text(c.dc, small, x0 + s(44), y, tone_color(r.tone), &r.value);
         y += row_h;
     }
@@ -741,6 +749,7 @@ mod tests {
                 Row { tone: Tone::Good, ..Row::new("Sync", "FreeSync on · 48–180 Hz · in range".into()) },
             ],
             footer: "FortniteClient-Win64-Shipping.exe · 2560×1440".into(),
+            hide_chart: false,
         };
         for h in HOTKEYS {
             assert!(parse_hotkey(h).is_some(), "{h}");

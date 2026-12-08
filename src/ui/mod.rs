@@ -268,7 +268,8 @@ impl App {
             },
         );
         crate::fps_log::set_recording(app.settings.record_sessions);
-        crate::overlay::set_layout(app.settings.overlay_corner, app.settings.overlay_pos, app.settings.overlay_scale);
+        crate::overlay::set_layout(app.settings.overlay_corner, app.settings.overlay_pos, app.settings.overlay_scale, theme::p().accent);
+        crate::overlay::set_lines(app.settings.overlay_lines.clone().complete());
         load_gaming(&app.gaming, ctx.clone());
         crate::overlay::start(app.sensors.clone());
         // A task left by a copy of PC Info in another folder now points here.
@@ -604,7 +605,7 @@ impl App {
                         });
                     });
                     if changed {
-                        crate::overlay::set_layout(self.settings.overlay_corner, self.settings.overlay_pos, self.settings.overlay_scale);
+                        crate::overlay::set_layout(self.settings.overlay_corner, self.settings.overlay_pos, self.settings.overlay_scale, theme::p().accent);
                         settings_write(&self.settings);
                     }
                     let mut hk = self.settings.overlay_hotkey.clone();
@@ -638,6 +639,53 @@ impl App {
                     if !crate::overlay::hotkey_ok() {
                         ui.label(RichText::new("This hotkey is taken by another program: choose another.").small().color(egui::Color32::from_rgb(240, 194, 74)));
                     }
+                ui.add_space(6.0);
+                theme::collapsing(ui, "Lines on the panel", "overlay-lines", false, |ui| {
+                    let mut l = self.settings.overlay_lines.clone().complete();
+                    let before = l.clone();
+                    ui.checkbox(&mut l.chart, "Frame time chart");
+                    let n = l.order.len();
+                    let mut swap = None;
+                    egui::Grid::new("overlay-lines-grid").num_columns(3).spacing([10.0, 4.0]).show(ui, |ui| {
+                        for i in 0..n {
+                            let key = l.order[i].0.clone();
+                            let label = crate::overlay::LINE_KEYS.iter().find(|(k, _)| *k == key).map_or(key.as_str(), |(_, v)| *v).to_string();
+                            ui.horizontal(|ui| {
+                                if ui.add_enabled(i > 0, egui::Button::new(icon::ARROW_UP).small()).on_hover_text("Move up").clicked() {
+                                    swap = Some((i, i - 1));
+                                }
+                                if ui.add_enabled(i + 1 < n, egui::Button::new(icon::ARROW_DOWN).small()).on_hover_text("Move down").clicked() {
+                                    swap = Some((i, i + 1));
+                                }
+                            });
+                            ui.checkbox(&mut l.order[i].1, label);
+                            ui.horizontal(|ui| {
+                                let parts: Option<(&[&str], &mut [bool])> = match key.as_str() {
+                                    "gpu" => Some((&crate::overlay::GPU_PARTS, &mut l.gpu[..])),
+                                    "cpu" => Some((&crate::overlay::CPU_PARTS, &mut l.cpu[..])),
+                                    _ => None,
+                                };
+                                if let Some((names, on)) = parts {
+                                    for (name, v) in names.iter().zip(on.iter_mut()) {
+                                        ui.checkbox(v, RichText::new(*name).small());
+                                    }
+                                }
+                            });
+                            ui.end_row();
+                        }
+                    });
+                    if let Some((a, b)) = swap {
+                        l.order.swap(a, b);
+                    }
+                    if ui.small_button("Reset to default").clicked() {
+                        l = Default::default();
+                    }
+                    if l != before {
+                        crate::overlay::set_lines(l.clone());
+                        self.settings.overlay_lines = l;
+                        settings_write(&self.settings);
+                    }
+                });
             });
             ui.add_space(8.0);
             theme::card(ui, |ui| {
@@ -998,6 +1046,8 @@ impl App {
         if look != self.applied_look {
             theme::apply(ui.ctx(), &look.0, look.1);
             self.applied_look = look;
+            // The overlay takes the theme's accent too.
+            crate::overlay::set_layout(self.settings.overlay_corner, self.settings.overlay_pos, self.settings.overlay_scale, theme::p().accent);
         }
         self.background.paint(ui.ctx());
         self.display_ui.tick(ui.ctx());
@@ -1129,6 +1179,9 @@ pub struct Settings {
     /// How much the theme colour covers the picture, 0..1.
     #[serde(default = "default_dim")]
     pub background_dim: f32,
+    /// Lines of the game overlay and their order.
+    #[serde(default)]
+    pub overlay_lines: crate::overlay::Lines,
 }
 
 fn default_theme() -> String {
@@ -1160,7 +1213,7 @@ fn yes() -> bool {
 
 impl Default for Settings {
     fn default() -> Settings {
-        Settings { close_to_tray: true, start_as_admin: true, overlay_hotkey: default_hotkey(), overlay_refresh_ms: default_refresh(), record_sessions: false, overlay_corner: 0, overlay_pos: None, overlay_scale: 1.0, nav_collapsed: false, theme: default_theme(), background: String::new(), background_dim: default_dim() }
+        Settings { close_to_tray: true, start_as_admin: true, overlay_hotkey: default_hotkey(), overlay_refresh_ms: default_refresh(), record_sessions: false, overlay_corner: 0, overlay_pos: None, overlay_scale: 1.0, nav_collapsed: false, theme: default_theme(), background: String::new(), background_dim: default_dim(), overlay_lines: Default::default() }
     }
 }
 

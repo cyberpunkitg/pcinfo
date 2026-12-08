@@ -23,11 +23,62 @@ use windows::Win32::UI::WindowsAndMessaging::{GetClientRect, GetForegroundWindow
 static ON: AtomicBool = AtomicBool::new(false);
 /// Layout chosen in the side panel, applied by the overlay thread.
 static LAYOUT: Mutex<Option<pcinfo_overlay::window::Config>> = Mutex::new(None);
+
+/// Which lines the panel shows and in what order (Settings > Game overlay > Lines).
+#[derive(Clone, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
+#[serde(default)]
+pub struct Lines {
+    /// (key, shown) in display order; keys: gpu, cpu, ram, clocks, limit, sync, time.
+    pub order: Vec<(String, bool)>,
+    /// GPU parts: temperature, hotspot, power, load, VRAM.
+    pub gpu: [bool; 5],
+    /// CPU parts: temperature, power, load.
+    pub cpu: [bool; 3],
+    pub chart: bool,
+}
+
+pub const LINE_KEYS: [(&str, &str); 7] = [
+    ("gpu", "GPU"),
+    ("cpu", "CPU"),
+    ("ram", "RAM"),
+    ("clocks", "Clocks (GPU core, CPU average)"),
+    ("limit", "What limits the frame rate"),
+    ("sync", "FreeSync / G-SYNC"),
+    ("time", "Time of day"),
+];
+pub const GPU_PARTS: [&str; 5] = ["temperature", "hotspot", "power", "load", "VRAM"];
+pub const CPU_PARTS: [&str; 3] = ["temperature", "power", "load"];
+
+impl Default for Lines {
+    fn default() -> Self {
+        let on = |k: &str| !matches!(k, "clocks" | "time");
+        Lines { order: LINE_KEYS.iter().map(|(k, _)| (k.to_string(), on(k))).collect(), gpu: [true; 5], cpu: [true; 3], chart: true }
+    }
+}
+
+impl Lines {
+    /// Keys missing from a saved list (added in a later version) go to the end, hidden.
+    pub fn complete(mut self) -> Self {
+        self.order.retain(|(k, _)| LINE_KEYS.iter().any(|(x, _)| x == k));
+        for (k, _) in LINE_KEYS {
+            if !self.order.iter().any(|(x, _)| x == k) {
+                self.order.push((k.to_string(), false));
+            }
+        }
+        self
+    }
+}
+
+static LINES: Mutex<Option<Lines>> = Mutex::new(None);
+
+pub fn set_lines(l: Lines) {
+    *LINES.lock().unwrap_or_else(|e| e.into_inner()) = Some(l);
+}
 static MOVE: AtomicBool = AtomicBool::new(false);
 static MOVE_APPLIED: AtomicBool = AtomicBool::new(false);
 
 /// Corner (0 top left, 1 top right, 2 bottom left, 3 bottom right), dragged position, size.
-pub fn set_layout(corner: u8, pos: Option<(f32, f32)>, scale: f32) {
+pub fn set_layout(corner: u8, pos: Option<(f32, f32)>, scale: f32, accent: egui::Color32) {
     use pcinfo_overlay::window::{Config, Corner};
     let corner = match corner {
         1 => Corner::TopRight,
@@ -35,7 +86,8 @@ pub fn set_layout(corner: u8, pos: Option<(f32, f32)>, scale: f32) {
         3 => Corner::BottomRight,
         _ => Corner::TopLeft,
     };
-    *LAYOUT.lock().unwrap_or_else(|e| e.into_inner()) = Some(Config { corner, pos, scale, ..Config::default() });
+    let accent = (accent.r() as u32) << 16 | (accent.g() as u32) << 8 | accent.b() as u32;
+    *LAYOUT.lock().unwrap_or_else(|e| e.into_inner()) = Some(Config { corner, pos, scale, accent, ..Config::default() });
 }
 
 /// Move mode (drag the panel); turns the overlay on so there is something to drag.
@@ -286,19 +338,21 @@ fn run(sensors: crate::sensors::Shared) {
             std::thread::sleep(Duration::from_millis(500));
             continue;
         }
-        let mut rows = {
+        let lines = LINES.lock().unwrap_or_else(|e| e.into_inner()).clone().unwrap_or_default();
+        let rows = {
             let s = sensors.lock().unwrap_or_else(|e| e.into_inner());
-            let mut r = rows(&s.snapshot);
+            let mut parts = rows(&s.snapshot, &lines);
             if let Some(v) = crate::sensors::limiter::verdict(&s.snapshot) {
-                r.push(Row { tone: if v.warn { pcinfo_overlay::window::Tone::Warn } else { pcinfo_overlay::window::Tone::Dim }, ..Row::new("Limit", v.text) });
+                parts.push(("limit", Row { tone: if v.warn { pcinfo_overlay::window::Tone::Warn } else { pcinfo_overlay::window::Tone::Dim }, ..Row::new("Limit", v.text) }));
             }
-            r
+            if game.is_some()
+                && let Some(v) = VRR.lock().unwrap_or_else(|e| e.into_inner()).1.as_ref()
+            {
+                parts.push(("sync", sync_row(v, frames.as_ref())));
+            }
+            parts.push(("time", Row::new("Time", chrono::Local::now().format("%H:%M").to_string())));
+            lines.order.iter().filter(|(_, on)| *on).filter_map(|(k, _)| parts.iter().find(|(p, _)| p == k).map(|(_, r)| r.clone())).collect::<Vec<_>>()
         };
-        if game.is_some()
-            && let Some(v) = VRR.lock().unwrap_or_else(|e| e.into_inner()).1.as_ref()
-        {
-            rows.push(sync_row(v, frames.as_ref()));
-        }
         let footer = match game {
             Some((pid, (w, h))) => {
                 let name = names.entry(pid).or_insert_with(|| exe_name(pid));
@@ -306,7 +360,7 @@ fn run(sensors: crate::sensors::Shared) {
             }
             None => format!("switch to a game ({hotkey} hides this)"),
         };
-        overlay.update(Data { frames, rows, footer });
+        overlay.update(Data { frames, rows, footer, hide_chart: !lines.chart });
         if !shown {
             overlay.show(true);
             shown = true;
@@ -315,27 +369,30 @@ fn run(sensors: crate::sensors::Shared) {
     }
 }
 
-/// GPU (the one the tests use: the discrete one by default), CPU and RAM lines.
-fn rows(snap: &[crate::sensors::Sensor]) -> Vec<Row> {
+/// GPU (the one the tests use: the discrete one by default), CPU, RAM and clock lines,
+/// each with the parts chosen in `lines`.
+fn rows(snap: &[crate::sensors::Sensor], lines: &Lines) -> Vec<(&'static str, Row)> {
     use crate::stress::gpu::{test_gpu, test_sensors};
     let get = |suffix: &str| test_sensors(snap, suffix).next().map(|s| s.value);
     let v = |id: &str| snap.iter().find(|s| s.id == id).map(|s| s.value);
     let gb = |b: f64| b / (1u64 << 30) as f64;
     let mut out = Vec::new();
     let mut gpu = Vec::new();
-    if let Some(t) = get(".temp") {
+    let [g_temp, g_hot, g_power, g_load, g_vram] = lines.gpu;
+    let [c_temp, c_power, c_load] = lines.cpu;
+    if let Some(t) = get(".temp").filter(|_| g_temp) {
         gpu.push(format!("{t:.0} °C"));
     }
-    if let Some(t) = get(".hotspot") {
+    if let Some(t) = get(".hotspot").filter(|_| g_hot) {
         gpu.push(format!("hot {t:.0} °C"));
     }
-    if let Some(p) = get(".power").or_else(|| get(".tbp")) {
+    if let Some(p) = get(".power").or_else(|| get(".tbp")).filter(|_| g_power) {
         gpu.push(format!("{p:.0} W"));
     }
-    if let Some(l) = get(".load").or_else(|| get(".usage")) {
+    if let Some(l) = get(".load").or_else(|| get(".usage")).filter(|_| g_load) {
         gpu.push(format!("{l:.0} %"));
     }
-    if let Some(u) = get(".vram") {
+    if let Some(u) = get(".vram").filter(|_| g_vram) {
         let total = test_gpu().map(|g| g.vram as f64).filter(|&t| t > 0.0);
         gpu.push(match total {
             Some(t) => format!("{:.1} / {:.0} GB", gb(u), gb(t)),
@@ -343,23 +400,33 @@ fn rows(snap: &[crate::sensors::Sensor]) -> Vec<Row> {
         });
     }
     if !gpu.is_empty() {
-        out.push(Row::new("GPU", gpu.join(" · ")));
+        out.push(("gpu", Row::new("GPU", gpu.join(" · "))));
     }
     let mut cpu = Vec::new();
-    if let Some(t) = v("cpu.temp") {
+    if let Some(t) = v("cpu.temp").filter(|_| c_temp) {
         cpu.push(format!("{t:.0} °C"));
     }
-    if let Some(p) = v("cpu.power") {
+    if let Some(p) = v("cpu.power").filter(|_| c_power) {
         cpu.push(format!("{p:.0} W"));
     }
-    if let Some(l) = v("cpu.load") {
+    if let Some(l) = v("cpu.load").filter(|_| c_load) {
         cpu.push(format!("{l:.0} %"));
     }
     if !cpu.is_empty() {
-        out.push(Row::new("CPU", cpu.join(" · ")));
+        out.push(("cpu", Row::new("CPU", cpu.join(" · "))));
     }
     if let (Some(u), Some(t)) = (v("mem.used"), v("mem.total")) {
-        out.push(Row::new("RAM", format!("{:.1} / {:.0} GB", gb(u), gb(t))));
+        out.push(("ram", Row::new("RAM", format!("{:.1} / {:.0} GB", gb(u), gb(t)))));
+    }
+    let mut clocks = Vec::new();
+    if let Some(c) = get(".clock") {
+        clocks.push(format!("GPU {c:.0} MHz"));
+    }
+    if let Some(c) = v("cpu.clock.avg") {
+        clocks.push(format!("CPU {:.2} GHz", c / 1000.0));
+    }
+    if !clocks.is_empty() {
+        out.push(("clocks", Row::new("Clock", clocks.join(" · "))));
     }
     out
 }
