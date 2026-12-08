@@ -12,6 +12,7 @@ mod stress;
 mod bench;
 mod tuning;
 pub mod theme;
+mod dashboard;
 
 use crate::collect::{Loader, board, cpu, display as display_info, gpu, overview, pcie, stability, storage};
 use crate::model::Section;
@@ -637,6 +638,7 @@ impl App {
                     _ => sections,
                 };
                 if tab == Tab::Overview && self.focus.is_none() {
+                    self.dashboard(ui, &sections);
                     self.checkup(ui);
                     self.gaming_setup(ui);
                 }
@@ -745,6 +747,21 @@ impl App {
         if let Some(t) = go {
             self.tab = t;
         }
+    }
+
+    /// Live cards for CPU, GPUs, RAM and drives.
+    fn dashboard(&mut self, ui: &mut Ui, overview: &[Section]) {
+        let row = |t: &str, k: &str| overview.iter().find(|s| s.title == t).and_then(|s| s.rows.iter().find(|r| r.key == k)).map(|r| r.value.clone());
+        let names = dashboard::Names {
+            cpu: row("CPU", "Name").unwrap_or_default().replace(" Processor", "").replace(" 8-Core", "").replace(" 6-Core", "").replace(" 12-Core", "").replace(" 16-Core", ""),
+            ram: row("Memory", "Installed").unwrap_or_default(),
+            ram_speed: row("Memory", "Speed"),
+        };
+        let (snap, now) = {
+            let st = self.sensors.lock().unwrap();
+            (st.snapshot.clone(), st.last_sample)
+        };
+        dashboard::show(ui, &snap, now, &names);
     }
 
     /// Windows settings that matter for games, with a button to the page where each is set,
