@@ -159,6 +159,14 @@ fn start_tab() -> Tab {
         .map_or(Tab::Overview, |(t, _)| *t)
 }
 
+#[derive(Default)]
+enum ShaderClear {
+    #[default]
+    Idle,
+    Confirm,
+    Done(std::sync::Arc<std::sync::Mutex<Option<String>>>),
+}
+
 type GamingChecks = std::sync::Arc<std::sync::Mutex<Option<Vec<crate::collect::gaming::Check>>>>;
 
 /// Reads the gaming settings on a thread (WMI and the registry: a fraction of a second).
@@ -172,6 +180,8 @@ fn load_gaming(slot: &GamingChecks, ctx: egui::Context) {
 
 pub struct App {
     gaming: GamingChecks,
+    /// Shader cache clearing: asked, running, or what it did.
+    shader_clear: ShaderClear,
     /// A device picked under its tab in the menu: only its section is shown.
     focus: Option<(Tab, String)>,
     tab: Tab,
@@ -218,6 +228,7 @@ impl App {
         crate::crash::step("app: starting tab loaders and sensors");
         let app = App {
             gaming: Default::default(),
+            shader_clear: ShaderClear::Idle,
             focus: None,
             tab: start_tab(),
             loaders: vec![
@@ -940,7 +951,11 @@ impl App {
                         match c.open {
                             Some((label, target)) => {
                                 if ui.small_button(label).clicked() {
-                                    crate::collect::gaming::open(target);
+                                    if target == crate::collect::gaming::CLEAR_SHADERS {
+                                        self.shader_clear = ShaderClear::Confirm;
+                                    } else {
+                                        crate::collect::gaming::open(target);
+                                    }
                                 }
                             }
                             None if c.good == Some(false) => {
@@ -954,8 +969,52 @@ impl App {
                     }
                 });
                 ui.add_space(2.0);
+                match &self.shader_clear {
+                    ShaderClear::Confirm => {
+                        egui::Frame::new().fill(theme::p().card_hi).corner_radius(6.0).inner_margin(8.0).show(ui, |ui| {
+                            ui.label(RichText::new("Delete the shader caches? Close your games first. Each game builds its cache again on its next start, which takes a little longer once.").color(theme::p().warn));
+                            ui.horizontal(|ui| {
+                                if ui.button("Delete caches").clicked() {
+                                    let slot = std::sync::Arc::new(std::sync::Mutex::new(None));
+                                    let (s2, ctx) = (slot.clone(), ui.ctx().clone());
+                                    std::thread::spawn(move || {
+                                        let (freed, skipped) = crate::collect::shadercache::clear();
+                                        let msg = if skipped > 0 {
+                                            format!("Freed {}. {skipped} files were in use (a running game or the driver) and stay.", crate::collect::shadercache::gb(freed))
+                                        } else {
+                                            format!("Freed {}.", crate::collect::shadercache::gb(freed))
+                                        };
+                                        *s2.lock().unwrap_or_else(|e| e.into_inner()) = Some(msg);
+                                        ctx.request_repaint();
+                                    });
+                                    self.shader_clear = ShaderClear::Done(slot);
+                                }
+                                if ui.button("Cancel").clicked() {
+                                    self.shader_clear = ShaderClear::Idle;
+                                }
+                            });
+                        });
+                    }
+                    ShaderClear::Done(slot) => {
+                        match slot.lock().unwrap_or_else(|e| e.into_inner()).clone() {
+                            Some(msg) => {
+                                ui.label(RichText::new(msg).color(theme::p().good));
+                            }
+                            None => {
+                                ui.horizontal(|ui| {
+                                    ui.spinner();
+                                    ui.label("Deleting shader caches…");
+                                });
+                            }
+                        }
+                    }
+                    _ => {}
+                }
                 if ui.small_button("Check again").on_hover_text("After changing a setting").clicked() {
                     reload = true;
+                    if matches!(self.shader_clear, ShaderClear::Done(_)) {
+                        self.shader_clear = ShaderClear::Idle;
+                    }
                 }
             });
         });

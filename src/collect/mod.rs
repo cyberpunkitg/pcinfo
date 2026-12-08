@@ -12,6 +12,7 @@ pub mod displays_win;
 pub mod edid;
 pub mod evtlog;
 pub mod gaming;
+pub mod shadercache;
 pub mod gpu;
 pub mod intel_imc;
 pub mod memory;

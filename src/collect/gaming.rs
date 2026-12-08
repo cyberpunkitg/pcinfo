@@ -155,6 +155,94 @@ pub fn checks() -> Vec<Check> {
             Some(("Open Core isolation", "windowsdefender://coreisolation")),
         ));
     }
+    out.extend(freshness());
+    // Shader caches.
+    let (total, by) = super::shadercache::sizes();
+    if total > 0 {
+        let parts: Vec<String> = by.iter().map(|(w, n)| format!("{w} {}", super::shadercache::gb(*n))).collect();
+        out.push(check(
+            "Shader caches",
+            format!("{} ({})", super::shadercache::gb(total), parts.join(", ")),
+            None,
+            "Compiled shaders the drivers keep so games load faster and stutter less. Clearing them is worth it after a driver update when a game stutters or crashes: the first start of each game afterwards takes longer while it rebuilds them. Close games first.",
+            Some(("Clear…", CLEAR_SHADERS)),
+        ));
+    }
+    out
+}
+
+/// The "Open" target that asks to clear the shader caches instead of opening a page.
+pub const CLEAR_SHADERS: &str = "pcinfo:clear-shader-cache";
+
+/// "20251120000000.000000-000" (WMI) → days since then.
+fn age_days(wmi_date: &str) -> Option<i64> {
+    let d = chrono::NaiveDate::parse_from_str(wmi_date.get(..8)?, "%Y%m%d").ok()?;
+    Some((chrono::Local::now().date_naive() - d).num_days())
+}
+
+fn age_text(days: i64) -> String {
+    match days {
+        ..=45 => format!("{days} days old"),
+        ..=730 => format!("{} months old", (days as f64 / 30.4).round() as i64),
+        _ => format!("{:.1} years old", days as f64 / 365.25),
+    }
+}
+
+/// How old the graphics driver and the BIOS are, with the maker's download page.
+fn freshness() -> Vec<Check> {
+    let mut out = Vec::new();
+    let Some(con) = super::wmi_util::connect("ROOT\\CIMV2") else { return out };
+    use super::wmi_util::{query, s};
+    for o in query(&con, "SELECT Name, DriverVersion, DriverDate, PNPDeviceID FROM Win32_VideoController") {
+        // Real cards only (not remote desktop or virtual display adapters).
+        if !s(&o, "PNPDeviceID").is_some_and(|p| p.starts_with("PCI\\")) {
+            continue;
+        }
+        let name = s(&o, "Name").unwrap_or_default();
+        let Some(days) = s(&o, "DriverDate").as_deref().and_then(age_days) else { continue };
+        let ver = s(&o, "DriverVersion").unwrap_or_default();
+        let lower = name.to_lowercase();
+        let link = if lower.contains("nvidia") || lower.contains("geforce") {
+            Some(("Open NVIDIA drivers", "https://www.nvidia.com/en-us/drivers/"))
+        } else if lower.contains("amd") || lower.contains("radeon") {
+            Some(("Open AMD drivers", "https://www.amd.com/en/support/download/drivers.html"))
+        } else {
+            None
+        };
+        out.push(check(
+            "Graphics driver",
+            format!("{name}: {} (version {ver})", age_text(days)),
+            Some(days <= 180),
+            "New drivers bring fixes and speed-ups for recent games. Older than about half a year is worth an update; take the maker's driver, not the one from Windows Update.",
+            link,
+        ));
+    }
+    let bios = query(&con, "SELECT SMBIOSBIOSVersion, ReleaseDate FROM Win32_BIOS").into_iter().next();
+    let board = query(&con, "SELECT Manufacturer, Product FROM Win32_BaseBoard").into_iter().next();
+    if let Some(b) = bios
+        && let Some(days) = s(&b, "ReleaseDate").as_deref().and_then(age_days)
+    {
+        let maker = board.as_ref().and_then(|o| s(o, "Manufacturer")).unwrap_or_default().to_lowercase();
+        let product = board.as_ref().and_then(|o| s(o, "Product")).unwrap_or_default();
+        let link = if maker.contains("asus") {
+            Some(("Open ASUS downloads", "https://www.asus.com/support/download-center/"))
+        } else if maker.contains("micro-star") || maker.contains("msi") {
+            Some(("Open MSI downloads", "https://www.msi.com/support/download"))
+        } else if maker.contains("gigabyte") {
+            Some(("Open Gigabyte support", "https://www.gigabyte.com/Support"))
+        } else if maker.contains("asrock") {
+            Some(("Open ASRock support", "https://www.asrock.com/support/index.asp"))
+        } else {
+            None
+        };
+        out.push(check(
+            "BIOS",
+            format!("{} {}: {}", product, s(&b, "SMBIOSBIOSVersion").unwrap_or_default(), age_text(days)).trim().to_string(),
+            Some(days <= 730),
+            "A BIOS update brings CPU microcode, memory compatibility (EXPO / XMP) and security fixes. Update when it fixes something you need or when it is over two years old; follow the maker's instructions and never switch off the PC while it flashes.",
+            link,
+        ));
+    }
     out
 }
 
