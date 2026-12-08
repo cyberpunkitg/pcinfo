@@ -1,26 +1,37 @@
-//! The 3D score: two graphics tests and a CPU test, each measured as a rate, turned into
-//! points the way game benchmarks do it.
+//! The 3D score: two graphics tests and two CPU tests, each measured as a rate, turned into
+//! two scores: **gaming** (how fast games run) and **work** (how much a PC gets through in
+//! rendering, compiling, simulations).
 //!
-//! - Graphics test 1 ([`super::raster`]): rasterised geometry with shadows and many lights.
-//! - Graphics test 2: ray marching (the 3D stress test's scene at a fixed load).
-//! - CPU test ([`super::sim`]): a flock simulation on every thread.
+//! - Graphics test 1 ([`super::raster`]): rasterised geometry with shadows and many lights,
+//!   the way games draw.
+//! - Graphics test 2: ray marching (the 3D stress test's scene at a fixed load): long
+//!   compute loops per pixel, like offline rendering or GPU compute.
+//! - Gaming CPU test ([`super::sim`], big): a world of a million birds on at most 8 threads.
+//!   It no longer fits in a usual L3 cache, so cache size and memory delay count, as in
+//!   CPU-limited games.
+//! - Work CPU test (small): 131 072 birds on every thread: total throughput.
 //!
 //! Both graphics tests render 2560 × 1440 off screen, so the monitor and V-Sync do not
 //! matter, and run for a warm-up and then a fixed stretch of the same camera path.
 //!
-//! **How the points are made** (PC Info's own formula):
-//! - Graphics score = [`GRAPHICS_K`] × the harmonic mean of the two tests' frame rates.
-//!   The harmonic mean is what the average frame rate would be if both tests drew the same
-//!   number of frames, so a weak test pulls the score down as much as it slows a game.
-//! - CPU score = [`CPU_K`] × the CPU test's simulation steps per second.
-//! - Score = weighted harmonic mean of the two, the graphics score weighing
-//!   [`GRAPHICS_WEIGHT`]: in games the graphics card decides most of the frame rate.
+//! **How the points are made** (PC Info's own formula; harmonic means, so a weak part pulls
+//! the score down as much as it would slow the real thing):
+//! - Gaming graphics = [`GAME_GFX_K`] × weighted harmonic mean of the frame rates, test 1
+//!   weighing [`GAME_RASTER_WEIGHT`] (games are mostly rasterised).
+//! - Gaming CPU = [`GAME_CPU_K`] × the big flock's steps per second.
+//! - Gaming score = weighted harmonic mean, graphics weighing [`GRAPHICS_WEIGHT`].
+//! - Work GPU = [`WORK_GPU_K`] × test 2's frame rate; work CPU = [`CPU_K`] × the small
+//!   flock's steps per second; work score = their harmonic mean (half each).
 //!
 //! The constants are set so that the reference PC scores about 10 000 in each: Ryzen 7
 //! 9850X3D, Radeon RX 9070 XT with an undervolt of −50 mV and +10 % power limit
 //! (2026-12-07, PC Info 0.1.3: 177 and 115 fps, 168 steps/s, the same within 0.2 % over two
-//! runs). Points are proportional to speed: twice the frame rate is twice the graphics
-//! score.
+//! runs; the big flock: 13.2 steps/s on 2026-12-08 with a game open in the background, which
+//! slowed the small flock to 153 from 168, so about 14.5 steps/s idle: to be re-measured idle). Points are proportional to speed.
+//!
+//! Until 0.1.11 there was one score (graphics: plain harmonic mean of both tests, CPU: all
+//! threads). It rated the ray-marching test as high as the game-like one and a many-core
+//! CPU above a gaming CPU, which is not how games behave.
 
 use super::{Measured, Metric, Progress};
 use crate::stress::gpu::{self as g, Bind};
@@ -31,9 +42,12 @@ use std::sync::atomic::{AtomicU8, Ordering};
 use std::time::{Duration, Instant};
 
 pub const SIZE: (u32, u32) = (2560, 1440);
-pub const GRAPHICS_K: f64 = 72.0;
-pub const CPU_K: f64 = 59.0;
+pub const GAME_GFX_K: f64 = 64.0;
+pub const GAME_RASTER_WEIGHT: f64 = 0.75;
+pub const GAME_CPU_K: f64 = 690.0;
 pub const GRAPHICS_WEIGHT: f64 = 0.8;
+pub const WORK_GPU_K: f64 = 87.0;
+pub const CPU_K: f64 = 59.0;
 /// Warm-up before each graphics test is measured (clocks rise, shaders are compiled).
 const WARM: f64 = 3.0;
 /// Graphics test 2: one camera pass lasts this long.
@@ -41,16 +55,28 @@ const MARCH_SECS: f64 = 15.0;
 /// Graphics test 2: ray-marching steps, noise octaves, shadow steps.
 const MARCH_SHAPE: (u32, u32, u32) = (96, 2, 24);
 
-pub fn graphics_score(fps1: f64, fps2: f64) -> f64 {
-    GRAPHICS_K * harmonic(&[(fps1, 1.0), (fps2, 1.0)])
+pub fn game_graphics_score(fps1: f64, fps2: f64) -> f64 {
+    GAME_GFX_K * harmonic(&[(fps1, GAME_RASTER_WEIGHT), (fps2, 1.0 - GAME_RASTER_WEIGHT)])
 }
 
-pub fn cpu_score(steps_per_sec: f64) -> f64 {
+pub fn game_cpu_score(big_steps_per_sec: f64) -> f64 {
+    GAME_CPU_K * big_steps_per_sec
+}
+
+pub fn gaming_score(graphics: f64, cpu: f64) -> f64 {
+    harmonic(&[(graphics, GRAPHICS_WEIGHT), (cpu, 1.0 - GRAPHICS_WEIGHT)])
+}
+
+pub fn work_gpu_score(fps2: f64) -> f64 {
+    WORK_GPU_K * fps2
+}
+
+pub fn work_cpu_score(steps_per_sec: f64) -> f64 {
     CPU_K * steps_per_sec
 }
 
-pub fn total_score(graphics: f64, cpu: f64) -> f64 {
-    harmonic(&[(graphics, GRAPHICS_WEIGHT), (cpu, 1.0 - GRAPHICS_WEIGHT)])
+pub fn work_score(gpu: f64, cpu: f64) -> f64 {
+    harmonic(&[(gpu, 0.5), (cpu, 0.5)])
 }
 
 /// Weighted harmonic mean of (value, weight).
@@ -378,29 +404,36 @@ pub fn run(p: &Progress) -> Measured {
     let mut frames = Frames::new(p, size);
 
     frames.label = "Graphics test 1 (geometry and lights)".into();
-    frames.span = (0.02, 0.40);
+    frames.span = (0.02, 0.34);
     let fps1 = super::raster::run(&gpu, &mut frames, warm, secs1)?;
     shot(p, "gt1");
 
     frames.label = "Graphics test 2 (ray marching)".into();
-    frames.span = (0.42, 0.30);
+    frames.span = (0.37, 0.25);
     let fps2 = march(&gpu, &mut frames, warm, secs2)?;
     shot(p, "gt2");
     let (gpu_name, backend) = (gpu.name.clone(), gpu.backend.clone());
     drop(gpu);
     *p.preview.lock().unwrap() = None;
 
-    p.set("CPU test (flock simulation)", 0.72);
-    let (steps, birds, threads) = super::sim::run(p, (0.72, 0.28), if q.is_some() { 2.0 } else { super::sim::SECS })?;
+    let cpu_secs = if q.is_some() { 2.0 } else { super::sim::SECS };
+    p.set("Gaming CPU test (big flock)", 0.63);
+    let (big, big_birds, big_threads) = super::sim::run(p, (0.63, 0.18), cpu_secs, super::sim::Size::Big)?;
+    p.set("CPU test (flock simulation)", 0.82);
+    let (steps, birds, threads) = super::sim::run(p, (0.82, 0.18), cpu_secs, super::sim::Size::Small)?;
 
-    let gs = graphics_score(fps1, fps2);
-    let cs = cpu_score(steps);
+    let (gg, gc) = (game_graphics_score(fps1, fps2), game_cpu_score(big));
+    let (wg, wc) = (work_gpu_score(fps2), work_cpu_score(steps));
     let metrics = vec![
-        Metric::new("3D score", total_score(gs, cs), "points", true),
-        Metric::new("Graphics score", gs, "points", true),
-        Metric::new("CPU score", cs, "points", true),
+        Metric::new("Gaming score", gaming_score(gg, gc), "points", true),
+        Metric::new("Work score", work_score(wg, wc), "points", true),
+        Metric::new("Gaming: graphics", gg, "points", true),
+        Metric::new("Gaming: CPU", gc, "points", true),
+        Metric::new("Work: GPU compute", wg, "points", true),
+        Metric::new("Work: CPU, all threads", wc, "points", true),
         Metric::new("Graphics test 1: geometry, shadows, 64 lights", fps1, "fps", true),
         Metric::new("Graphics test 2: ray marching", fps2, "fps", true),
+        Metric::new(format!("Gaming CPU test: {big_birds} birds, {big_threads} threads"), big, "steps/s", true),
         Metric::new(format!("CPU test: {birds} birds, {threads} threads"), steps, "steps/s", true),
     ];
     Ok((format!("{} + {}", gpu_name.trim(), super::cpu_name()), format!("{}×{}, {backend}", size.0, size.1), metrics))
@@ -413,12 +446,17 @@ mod tests {
     #[test]
     fn scores() {
         // Proportional to speed.
-        assert!((graphics_score(100.0, 100.0) - 100.0 * GRAPHICS_K).abs() < 1e-6);
-        assert!((graphics_score(200.0, 200.0) / graphics_score(100.0, 100.0) - 2.0).abs() < 1e-9);
-        // The harmonic mean leans to the slower test.
-        assert!((graphics_score(50.0, 150.0) - 75.0 * GRAPHICS_K).abs() < 1e-6);
-        assert!((total_score(10_000.0, 10_000.0) - 10_000.0).abs() < 1e-6);
-        assert!(total_score(10_000.0, 5_000.0) > total_score(5_000.0, 10_000.0));
+        assert!((game_graphics_score(100.0, 100.0) - 100.0 * GAME_GFX_K).abs() < 1e-6);
+        assert!((game_graphics_score(200.0, 200.0) / game_graphics_score(100.0, 100.0) - 2.0).abs() < 1e-9);
+        // The game-like test counts more than ray marching.
+        assert!(game_graphics_score(150.0, 50.0) > game_graphics_score(50.0, 150.0));
+        assert!((gaming_score(10_000.0, 10_000.0) - 10_000.0).abs() < 1e-6);
+        assert!(gaming_score(10_000.0, 5_000.0) > gaming_score(5_000.0, 10_000.0));
+        assert!((work_score(5_000.0, 15_000.0) - 7_500.0).abs() < 1e-6);
+        // The reference PC (0.1.3 figures) is about 10 000.
+        assert!((game_graphics_score(177.3, 115.0) / 10_000.0 - 1.0).abs() < 0.01);
+        assert!((work_gpu_score(115.0) / 10_000.0 - 1.0).abs() < 0.01);
+        assert!((work_cpu_score(168.5) / 10_000.0 - 1.0).abs() < 0.01);
     }
 
     #[test]

@@ -7,19 +7,39 @@
 //! Every round starts from the same flock and runs [`STEPS`] steps, so every round is the
 //! same work, and the result must come out bit for bit the same each time. A different
 //! result means the CPU miscalculated (an unstable overclock or undervolt).
+//!
+//! Two sizes ([`Size`]):
+//! - small: 131 072 birds (about 7 MB with the sorted copy), on every thread: how much work
+//!   the whole CPU gets through (the work score);
+//! - big: 1 048 576 birds (about 55 MB), on at most [`GAME_THREADS`] threads: like a game's
+//!   world, which a few threads walk through every frame and which no longer fits in the
+//!   usual 16–32 MB of L3 cache, so the cache size and the memory delay count, as they do
+//!   for frame rates in CPU-limited games (the gaming score).
 
 use super::Progress;
 use rayon::prelude::*;
 use std::time::Instant;
 
 pub const SECS: f64 = 12.0;
-const BIRDS: usize = 131_072;
-const BOX: f32 = 128.0;
-/// Cells per side; a cell is as wide as a bird sees.
-const G: usize = 32;
-const CELL: f32 = BOX / G as f32;
+/// A cell is as wide as a bird sees; the world is G cells per side with 4 birds per cell
+/// on average (the same density at both sizes).
+const CELL: f32 = 4.0;
 const SEE2: f32 = CELL * CELL;
 const STEPS: usize = 40;
+/// Threads of the gaming CPU test: games keep about this many busy.
+pub const GAME_THREADS: usize = 8;
+
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum Size {
+    /// 32 cells per side, 131 072 birds.
+    Small,
+    /// 64 cells per side, 1 048 576 birds.
+    Big,
+}
+
+const fn birds(g: usize) -> usize {
+    g * g * g * 4
+}
 
 #[derive(Clone, Copy, Default)]
 struct Bird {
@@ -27,35 +47,37 @@ struct Bird {
     v: [f32; 3],
 }
 
-fn flock() -> Vec<Bird> {
+fn flock<const G: usize>() -> Vec<Bird> {
+    let bx = G as f32 * CELL;
     let mut s = 0xB1_4D5u64;
     let mut r = || {
         s = crate::stress::splitmix(s);
         (s >> 40) as f32 / (1u64 << 24) as f32
     };
-    (0..BIRDS).map(|_| Bird { p: [r() * BOX, r() * BOX, r() * BOX], v: [r() - 0.5, r() - 0.5, r() - 0.5] }).collect()
+    (0..birds(G)).map(|_| Bird { p: [r() * bx, r() * bx, r() * bx], v: [r() - 0.5, r() - 0.5, r() - 0.5] }).collect()
 }
 
-fn coord(x: f32) -> usize {
+fn coord<const G: usize>(x: f32) -> usize {
     ((x / CELL) as usize).min(G - 1)
 }
 
-fn cell_of(p: [f32; 3]) -> usize {
-    (coord(p[2]) * G + coord(p[1])) * G + coord(p[0])
+fn cell_of<const G: usize>(p: [f32; 3]) -> usize {
+    (coord::<G>(p[2]) * G + coord::<G>(p[1])) * G + coord::<G>(p[0])
 }
 
 /// The shortest way across the box's edges (the world wraps around).
-fn across(d: f32) -> f32 {
-    if d > BOX * 0.5 {
-        d - BOX
-    } else if d < -BOX * 0.5 {
-        d + BOX
+fn across<const G: usize>(d: f32) -> f32 {
+    let bx = G as f32 * CELL;
+    if d > bx * 0.5 {
+        d - bx
+    } else if d < -bx * 0.5 {
+        d + bx
     } else {
         d
     }
 }
 
-struct World {
+struct World<const G: usize> {
     birds: Vec<Bird>,
     sorted: Vec<Bird>,
     cells: Vec<u32>,
@@ -63,14 +85,14 @@ struct World {
     start: Vec<u32>,
 }
 
-impl World {
-    fn new() -> World {
-        World { birds: flock(), sorted: vec![Bird::default(); BIRDS], cells: vec![0; BIRDS], start: vec![0; G * G * G + 1] }
+impl<const G: usize> World<G> {
+    fn new() -> World<G> {
+        World { birds: flock::<G>(), sorted: vec![Bird::default(); birds(G)], cells: vec![0; birds(G)], start: vec![0; G * G * G + 1] }
     }
 
     fn step(&mut self) {
         // Sort by cell (counting sort).
-        self.cells.par_iter_mut().zip(self.birds.par_iter()).for_each(|(c, b)| *c = cell_of(b.p) as u32);
+        self.cells.par_iter_mut().zip(self.birds.par_iter()).for_each(|(c, b)| *c = cell_of::<G>(b.p) as u32);
         self.start.fill(0);
         for &c in &self.cells {
             self.start[c as usize + 1] += 1;
@@ -88,7 +110,7 @@ impl World {
         let (sorted, start) = (&self.sorted, &self.start);
         self.birds.par_chunks_mut(1024).enumerate().for_each(|(ci, chunk)| {
             for (k, out) in chunk.iter_mut().enumerate() {
-                *out = fly(sorted, start, ci * 1024 + k);
+                *out = fly::<G>(sorted, start, ci * 1024 + k);
             }
         });
     }
@@ -101,9 +123,10 @@ impl World {
     }
 }
 
-fn fly(sorted: &[Bird], start: &[u32], i: usize) -> Bird {
+fn fly<const G: usize>(sorted: &[Bird], start: &[u32], i: usize) -> Bird {
     let b = sorted[i];
-    let (cx, cy, cz) = (coord(b.p[0]) as isize, coord(b.p[1]) as isize, coord(b.p[2]) as isize);
+    let bx = G as f32 * CELL;
+    let (cx, cy, cz) = (coord::<G>(b.p[0]) as isize, coord::<G>(b.p[1]) as isize, coord::<G>(b.p[2]) as isize);
     let mut away = [0.0f32; 3];
     let mut along = [0.0f32; 3];
     let mut toward = [0.0f32; 3];
@@ -118,7 +141,7 @@ fn fly(sorted: &[Bird], start: &[u32], i: usize) -> Bird {
                         continue;
                     }
                     let o = &sorted[j];
-                    let d = [across(o.p[0] - b.p[0]), across(o.p[1] - b.p[1]), across(o.p[2] - b.p[2])];
+                    let d = [across::<G>(o.p[0] - b.p[0]), across::<G>(o.p[1] - b.p[1]), across::<G>(o.p[2] - b.p[2])];
                     let d2 = d[0] * d[0] + d[1] * d[1] + d[2] * d[2];
                     if d2 < SEE2 {
                         seen += 1;
@@ -145,25 +168,38 @@ fn fly(sorted: &[Bird], start: &[u32], i: usize) -> Bird {
     let limited = speed.clamp(0.3, 1.5);
     let v = v.map(|x| x * limited / speed);
     let p = [0, 1, 2].map(|k| {
-        // rem_euclid can round up to BOX itself for a tiny negative value.
-        let x = (b.p[k] + v[k] * 0.5).rem_euclid(BOX);
-        if x >= BOX { 0.0 } else { x }
+        // rem_euclid can round up to the box size itself for a tiny negative value.
+        let x = (b.p[k] + v[k] * 0.5).rem_euclid(bx);
+        if x >= bx { 0.0 } else { x }
     });
     Bird { p, v }
+}
+
+fn round<const G: usize>() -> u64 {
+    let mut w = World::<G>::new();
+    for _ in 0..STEPS {
+        w.step();
+    }
+    w.checksum()
 }
 
 /// Runs rounds for `secs` seconds after one warm-up round; returns (steps per second of
 /// the median round, birds, threads). The median, not the average: a program waking up in
 /// the background slows a few rounds, and those should not move the result.
-/// `span` is this test's share of the progress bar.
-pub fn run(p: &Progress, span: (f32, f32), secs: f64) -> Result<(f64, usize, usize), String> {
-    let round = || {
-        let mut w = World::new();
-        for _ in 0..STEPS {
-            w.step();
+/// `span` is this test's share of the progress bar. Small runs on every thread, big on at
+/// most [`GAME_THREADS`].
+pub fn run(p: &Progress, span: (f32, f32), secs: f64, size: Size) -> Result<(f64, usize, usize), String> {
+    match size {
+        Size::Small => run_on(p, span, secs, round::<32>, birds(32), rayon::current_num_threads(), "CPU test (flock simulation)"),
+        Size::Big => {
+            let threads = GAME_THREADS.min(rayon::current_num_threads());
+            let pool = rayon::ThreadPoolBuilder::new().num_threads(threads).build().map_err(|e| e.to_string())?;
+            pool.install(|| run_on(p, span, secs, round::<64>, birds(64), threads, "Gaming CPU test (big flock)"))
         }
-        w.checksum()
-    };
+    }
+}
+
+fn run_on(p: &Progress, span: (f32, f32), secs: f64, round: fn() -> u64, birds: usize, threads: usize, label: &str) -> Result<(f64, usize, usize), String> {
     let expected = round();
     let t0 = Instant::now();
     let mut rounds = 0u64;
@@ -182,9 +218,9 @@ pub fn run(p: &Progress, span: (f32, f32), secs: f64) -> Result<(f64, usize, usi
             ));
         }
         let el = t0.elapsed().as_secs_f64();
-        p.set(format!("CPU test (flock simulation): {:.0} steps/s", (rounds * STEPS as u64) as f64 / el), span.0 + span.1 * (el / secs).min(1.0) as f32);
+        p.set(format!("{label}: {:.0} steps/s", (rounds * STEPS as u64) as f64 / el), span.0 + span.1 * (el / secs).min(1.0) as f32);
     }
-    Ok((STEPS as f64 / median(&mut times), BIRDS, rayon::current_num_threads()))
+    Ok((STEPS as f64 / median(&mut times), birds, threads))
 }
 
 fn median(v: &mut [f64]) -> f64 {
@@ -199,15 +235,19 @@ mod tests {
 
     #[test]
     fn deterministic_and_sorted() {
-        let mut a = World::new();
-        let mut b = World::new();
+        let mut a = World::<32>::new();
+        let mut b = World::<32>::new();
         for _ in 0..3 {
             a.step();
             b.step();
         }
         assert_eq!(a.checksum(), b.checksum());
         // Every bird stays inside the box.
-        assert!(a.birds.iter().all(|x| x.p.iter().all(|&c| (0.0..BOX).contains(&c))));
-        assert_eq!(a.start[G * G * G], BIRDS as u32);
+        assert!(a.birds.iter().all(|x| x.p.iter().all(|&c| (0.0..128.0).contains(&c))));
+        assert_eq!(a.start[32 * 32 * 32], 131_072);
+        let mut big = World::<64>::new();
+        big.step();
+        assert!(big.birds.iter().all(|x| x.p.iter().all(|&c| (0.0..256.0).contains(&c))));
+        assert_eq!(big.start[64 * 64 * 64], 1_048_576);
     }
 }

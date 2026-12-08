@@ -236,7 +236,7 @@ impl BenchUi {
                     }
                     ui.end_row();
                     for (n, m) in r.metrics.iter().enumerate() {
-                        let main = n == 0 || (k == Kind::Cpu && n < 2) || (k == Kind::Score && n < 3);
+                        let main = n == 0 || (k == Kind::Cpu && n < 2) || (k == Kind::Score && n < 2);
                         ui.label(if main { RichText::new(&m.name).strong() } else { RichText::new(&m.name) });
                         ui.label(if main { RichText::new(m.text()).strong() } else { RichText::new(m.text()) });
                         match b.and_then(|b| b.metrics.iter().find(|x| x.name == m.name)) {
@@ -313,13 +313,21 @@ impl BenchUi {
 
 /// The 3D score in big figures, and how the points are made.
 fn score_head(ui: &mut Ui, r: &BenchResult, b: Option<&BenchResult>) {
+    use bench::score as sc;
     ui.add_space(6.0);
+    // Results before 0.1.12 have one "3D score" and two parts.
+    let old = r.metrics.first().is_some_and(|m| m.name == "3D score");
+    let heads: &[(usize, f32)] = if old { &[(0, 38.0), (1, 24.0), (2, 24.0)] } else { &[(0, 38.0), (1, 38.0)] };
     ui.horizontal(|ui| {
-        for (i, size) in [(0usize, 38.0), (1, 24.0), (2, 24.0)] {
+        for &(i, size) in heads {
             let Some(m) = r.metrics.get(i) else { continue };
             ui.vertical(|ui| {
                 ui.label(RichText::new(&m.name).weak());
-                let color = if i == 0 { Color32::from_rgb(90, 170, 255) } else { ui.visuals().strong_text_color() };
+                let color = match i {
+                    0 => Color32::from_rgb(90, 170, 255),
+                    1 if !old => Color32::from_rgb(180, 140, 255),
+                    _ => ui.visuals().strong_text_color(),
+                };
                 ui.label(RichText::new(bench::group(m.value)).size(size).strong().color(color));
                 if let Some(o) = b.and_then(|b| b.metrics.iter().find(|x| x.name == m.name)) {
                     ui.label(change(m.value, o.value, true));
@@ -328,18 +336,32 @@ fn score_head(ui: &mut Ui, r: &BenchResult, b: Option<&BenchResult>) {
             ui.add_space(36.0);
         }
     });
+    if old {
+        ui.label(RichText::new("Measured before PC Info 0.1.12, with the old single 3D score.").weak());
+        return;
+    }
     egui::CollapsingHeader::new("How the points are counted").id_salt("score-how").show(ui, |ui| {
         ui.label(format!(
-            "Graphics score = {:.0} × the harmonic mean of the two graphics tests' frame rates (both drawn at 2560×1440 off screen). \
-             The harmonic mean is the average frame rate you would get if both tests drew the same number of frames, so the slower test counts more.\n\
-             CPU score = {:.0} × the simulation steps per second of the CPU test.\n\
-             3D score = the weighted harmonic mean of both, the graphics score counting {:.0} % and the CPU score {:.0} %: in games the graphics card decides most of the frame rate.\n\
-             Points grow with speed: twice the frame rate is twice the graphics score. The reference PC (Ryzen 7 9850X3D, Radeon RX 9070 XT at −50 mV and +10 % power limit) scores about 10 000 in each. \
-             Scores compare between PCs measured with the same PC Info version.",
-            bench::score::GRAPHICS_K,
-            bench::score::CPU_K,
-            bench::score::GRAPHICS_WEIGHT * 100.0,
-            (1.0 - bench::score::GRAPHICS_WEIGHT) * 100.0
+            "Gaming score: how fast games run. Graphics = {:.0} × the weighted harmonic mean of the two graphics tests' frame rates \
+             (both at 2560×1440 off screen), the game-like test 1 counting {:.0} % and ray marching {:.0} %. \
+             CPU = {:.0} × the steps per second of the gaming CPU test: a world of a million birds (about 55 MB) on at most {} threads, \
+             like a game's world, so a big L3 cache and a short memory delay count as they do in CPU-limited games. \
+             Gaming score = their weighted harmonic mean, graphics {:.0} %, CPU {:.0} %: in games the graphics card decides most of the frame rate.\n\
+             Work score: how much the PC gets through in rendering, compiling, simulations. GPU compute = {:.0} × the ray marching frame rate \
+             (long compute loops per pixel). CPU = {:.0} × the steps per second of 131 072 birds on every thread, so more cores count fully. \
+             Work score = their harmonic mean, half each.\n\
+             Harmonic means: a weak part pulls the score down as much as it would slow the real thing. Points grow with speed. \
+             The reference PC (Ryzen 7 9850X3D, Radeon RX 9070 XT at −50 mV and +10 % power limit) scores about 10 000 in each part. \
+             Scores compare between PCs measured with the same PC Info version and the same graphics API (shown under the title; Direct3D 12 by default).",
+            sc::GAME_GFX_K,
+            sc::GAME_RASTER_WEIGHT * 100.0,
+            (1.0 - sc::GAME_RASTER_WEIGHT) * 100.0,
+            sc::GAME_CPU_K,
+            bench::sim::GAME_THREADS,
+            sc::GRAPHICS_WEIGHT * 100.0,
+            (1.0 - sc::GRAPHICS_WEIGHT) * 100.0,
+            sc::WORK_GPU_K,
+            sc::CPU_K,
         ));
     });
 }

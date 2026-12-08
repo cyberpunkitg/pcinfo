@@ -48,7 +48,7 @@ impl Kind {
             Kind::Memory => "Read, write and copy speed of the RAM with every thread, and the delay of a random read from each cache level and the RAM. About 15 s.",
             Kind::Gpu => "Floating-point speed (FP32 multiply-add) and video memory speed, measured with compute shaders. About 10 s.",
             Kind::Disk => "Sequential and random (4 KB) reads and writes on a 1 GB test file that is deleted afterwards, past Windows' cache. About 30 s.",
-            Kind::Score => "Points like a game benchmark: two graphics tests at 2560×1440 and a CPU test (a flock simulation). About 1 minute.",
+            Kind::Score => "Two scores: gaming (graphics tests at 2560×1440 and a game-like CPU test on 8 threads) and work (GPU compute and every CPU thread). About 75 s.",
         }
     }
 

@@ -144,7 +144,9 @@ pub fn test_sensors<'a>(snap: &'a [crate::sensors::Sensor], suffix: &str) -> imp
     snap.iter().filter(move |s| s.id.starts_with("gpu.") && s.id.ends_with(&suffix) && name.as_ref().is_none_or(|n| s.group.trim() == n))
 }
 
-/// The wgpu adapter of `want`: same PCI IDs, the same name first, Direct3D 12 before Vulkan.
+/// The wgpu adapter of `want`: same PCI IDs, Direct3D 12 before Vulkan, then the same name
+/// (two cards of one model). Direct3D 12 first because most games use it, so results
+/// compare between PCs (on the RX 9070 XT the first graphics test ran 20 % faster on it).
 fn find_adapter(instance: &wgpu::Instance, backends: wgpu::Backends, want: &TestGpu) -> Option<wgpu::Adapter> {
     let all = pollster::block_on(instance.enumerate_adapters(backends));
     all.into_iter()
@@ -154,7 +156,7 @@ fn find_adapter(instance: &wgpu::Instance, backends: wgpu::Backends, want: &Test
         })
         .max_by_key(|a| {
             let i = a.get_info();
-            (i.name.trim() == want.name, i.backend == wgpu::Backend::Dx12)
+            (i.backend == wgpu::Backend::Dx12, i.name.trim() == want.name)
         })
 }
 
