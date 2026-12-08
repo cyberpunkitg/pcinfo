@@ -1,6 +1,7 @@
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
 mod adlx;
+mod autostart;
 mod bench;
 mod collect;
 mod crash;
@@ -122,8 +123,12 @@ fn main() -> eframe::Result {
     {
         return Ok(());
     }
+    // `--tray` (the "Start with Windows" task): start hidden in the tray.
+    let in_tray = std::env::args().any(|a| a == autostart::TRAY_ARG);
     let mut options = eframe::NativeOptions {
         viewport: egui::ViewportBuilder::default()
+            // eframe still shows the window after its first frame; the app hides it then.
+            .with_visible(!in_tray)
             .with_title("PC Info")
             .with_inner_size([1180.0, 800.0])
             .with_min_inner_size([800.0, 500.0])

@@ -74,6 +74,11 @@ running. Both are checkboxes at the bottom of the tab list ("Start as administra
 `%LOCALAPPDATA%\pcinfo\settings.json`; `PCINFO_NO_ELEVATE=1` skips the UAC question once. Command-line runs
 (`--dump`, `--hwtest`, `--stress`...) never ask.
 
+**Start with Windows** (switch at the bottom of the tab list): a Task Scheduler task named "PC Info" starts PC Info
+hidden in the tray (`pcinfo --tray`) 10 s after you log on, with administrator rights and without a UAC prompt.
+Turning it on needs PC Info to run as administrator once. The task has no time limit and also runs on battery; if
+PC Info moves to another folder, the next start as administrator points the task there.
+
 **If PC Info closes by itself**: it writes `%LOCALAPPDATA%\pcinfo\crash.log` (Rust panics with the place in the
 code; native crashes with the exception code and the DLL, e.g. a graphics driver) and shows where the file is;
 `%LOCALAPPDATA%\pcinfo\startup.log` lists the steps of the last start. If the GPU renderer (wgpu: Direct3D 12 /

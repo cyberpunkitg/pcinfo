@@ -88,6 +88,12 @@ pub struct App {
     bench_ui: bench::BenchUi,
     /// Close to tray, start as administrator.
     settings: Settings,
+    /// "Start with Windows": whether the logon task exists, and why changing it failed.
+    autostart: bool,
+    autostart_error: Option<String>,
+    /// Started with `--tray`: frames left until the window is hidden (eframe shows it
+    /// after its first frame, so it is hidden right after that).
+    hide_in: u8,
     /// Result of the last report export: message and the HTML file.
     export_msg: Option<(String, Option<std::path::PathBuf>)>,
     /// USB log generation the Peripherals tab was last collected at.
@@ -134,6 +140,9 @@ impl App {
             bench_ui: bench::BenchUi::new(),
             export_msg: None,
             settings: settings_read(),
+            autostart: crate::autostart::is_on(),
+            autostart_error: None,
+            hide_in: if std::env::args().any(|a| a == crate::autostart::TRAY_ARG) { 2 } else { 0 },
             usb_gen: crate::usb_log::generation(),
         };
         crate::tray::start(
@@ -147,6 +156,8 @@ impl App {
             },
         );
         crate::overlay::start(app.sensors.clone());
+        // A task left by a copy of PC Info in another folder now points here.
+        std::thread::spawn(crate::autostart::sync);
         crate::usb_log::start({
             let ctx = ctx.clone();
             move || ctx.request_repaint()
@@ -288,6 +299,23 @@ impl App {
             }
             if !crate::overlay::hotkey_ok() {
                 ui.label(RichText::new("This hotkey is taken by another program: choose another.").small().color(egui::Color32::from_rgb(240, 194, 74)));
+            }
+            if let Some(e) = &self.autostart_error {
+                ui.label(RichText::new(e).small().color(egui::Color32::from_rgb(240, 194, 74)));
+            }
+            let mut auto = self.autostart;
+            if ui
+                .checkbox(&mut auto, "Start with Windows")
+                .on_hover_text(
+                    "Starts PC Info hidden in the tray when you log on, with administrator rights and without a UAC prompt                      (a Task Scheduler task named \"PC Info\"). Turning it on needs PC Info to run as administrator.",
+                )
+                .changed()
+            {
+                match crate::autostart::set(auto) {
+                    Ok(()) => self.autostart_error = None,
+                    Err(e) => self.autostart_error = Some(e),
+                }
+                self.autostart = crate::autostart::is_on();
             }
             let tray = ui
                 .checkbox(&mut self.settings.close_to_tray, "Close to tray")
@@ -433,6 +461,14 @@ impl eframe::App for App {
 impl App {
     fn draw(&mut self, ui: &mut Ui) {
         self.display_ui.tick(ui.ctx());
+        if self.hide_in > 0 {
+            self.hide_in -= 1;
+            if self.hide_in == 0 {
+                crate::tray::hide_main();
+            } else {
+                ui.ctx().request_repaint();
+            }
+        }
         // Close button: hide to the tray when asked to (unless Exit was chosen in the tray menu).
         if ui.ctx().input(|i| i.viewport().close_requested()) {
             if self.settings.close_to_tray && !crate::tray::QUITTING.load(std::sync::atomic::Ordering::Relaxed) {
