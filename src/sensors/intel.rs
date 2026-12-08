@@ -60,6 +60,36 @@ pub fn vid(v: u64) -> Option<f64> {
     (0.2..2.0).contains(&volts).then_some(volts)
 }
 
+/// Turbo ratio limits: byte n is the highest multiplier with n + 1 cores busy (P-cores, or
+/// every core on a CPU without E-cores); the E-cores have the same layout in 0x650.
+pub const MSR_TURBO_RATIO_LIMIT: u32 = 0x1AD;
+pub const MSR_SECONDARY_TURBO_RATIO_LIMIT: u32 = 0x650;
+/// Thermal design power (Intel's "Processor Base Power") at bits 14:0, in RAPL power units.
+pub const MSR_PKG_POWER_INFO: u32 = 0x614;
+
+/// Turbo clocks (GHz, 100 MHz bus) from a turbo ratio MSR for a group of `cores`: the
+/// highest, how many cores may run it, and the clock with all of them busy.
+pub fn turbo(v: u64, cores: usize) -> Option<(f64, usize, f64)> {
+    let cores = cores.clamp(1, 8);
+    let ratio = |n: usize| ((v >> (8 * n)) & 0xFF) as u32;
+    let top = ratio(0);
+    if !(8..=80).contains(&top) {
+        return None;
+    }
+    let at_top = (0..cores).take_while(|&n| ratio(n) == top).count();
+    let all = match ratio(cores - 1) {
+        0 => top,
+        r => r,
+    };
+    Some((top as f64 / 10.0, at_top, all as f64 / 10.0))
+}
+
+/// TDP (W) from MSR_PKG_POWER_INFO.
+pub fn tdp(v: u64, unit: f64) -> Option<f64> {
+    let w = (v & 0x7FFF) as f64 * unit;
+    (1.0..=1000.0).contains(&w).then_some(w)
+}
+
 /// Joules per count of the RAPL energy counters (MSR_RAPL_POWER_UNIT bits 12:8).
 pub fn energy_unit(v: u64) -> f64 {
     1.0 / (1u64 << ((v >> 8) & 0x1F)) as f64
@@ -182,6 +212,15 @@ impl Source for IntelCpuSource {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn turbo_and_tdp_of_the_laptop() {
+        // i5-12450H (4 P + 4 E): P 4.4 GHz on 1–2 cores, 4.1 on all four; E 3.3; TDP 45 W.
+        assert_eq!(turbo(0x2929292929292c2c, 4), Some((4.4, 2, 4.1)));
+        assert_eq!(turbo(0x2121212121212121, 4), Some((3.3, 4, 3.3)));
+        assert_eq!(tdp(0x168, power_unit(0x000a0e03)), Some(45.0));
+        assert_eq!(turbo(0, 4), None);
+    }
 
     #[test]
     fn decoding() {

@@ -367,7 +367,10 @@ pub fn collect() -> Vec<Section> {
         );
     }
 
-    vec![ident, layout, cache, isa, sensors]
+    let mut out = vec![ident, layout];
+    out.extend(crate::providers::cpu::get().cpu_tab(&topo));
+    out.extend([cache, isa, sensors]);
+    out
 }
 
 /// "0-7" / "0, 2, 4" style text for a list of indexes.

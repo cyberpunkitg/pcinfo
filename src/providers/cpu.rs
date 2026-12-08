@@ -21,6 +21,11 @@ pub trait CpuProvider: Send + Sync {
 
     /// Raw registers and tables, for `--hwtest`.
     fn hwtest(&self) -> String;
+
+    /// Extra sections for the CPU tab (Intel: turbo clocks and TDP from the registers).
+    fn cpu_tab(&self, _topo: &crate::collect::cpu::Topology) -> Vec<Section> {
+        Vec::new()
+    }
 }
 
 /// The provider for this machine's CPU.
@@ -213,6 +218,60 @@ impl CpuProvider for IntelCpu {
         let mut s = Section::new("Timings");
         s.note("Reading the timings from an Intel memory controller is not done yet (planned: PawnIO's IntelMCHBAR module). The speed and the modules above come from Windows.");
         s
+    }
+
+    fn cpu_tab(&self, topo: &crate::collect::cpu::Topology) -> Vec<Section> {
+        use crate::sensors::intel as i;
+        let mut s = Section::new("Turbo and power (from the CPU)");
+        let r = crate::pawnio::with_intel(|m| {
+            // The turbo table is read on a P-core: on a hybrid CPU each core type has its own.
+            let p_thread = topo.performance_threads().first().copied();
+            let turbo = match p_thread {
+                Some(t) => m.msr_on(t, i::MSR_TURBO_RATIO_LIMIT),
+                None => m.msr(i::MSR_TURBO_RATIO_LIMIT),
+            };
+            (turbo.ok(), m.msr(i::MSR_SECONDARY_TURBO_RATIO_LIMIT).ok(), m.msr(i::MSR_RAPL_POWER_UNIT).ok(), m.msr(i::MSR_PKG_POWER_INFO).ok())
+        });
+        let (turbo, turbo_e, unit, info) = match r {
+            Ok(v) => v,
+            Err(e) => {
+                s.note(format!("Turbo clocks and TDP come from the CPU's registers: {}", pawnio_note(&e)));
+                return vec![s];
+            }
+        };
+        let count = |kind: &str| (0..topo.cores.len()).filter(|&c| topo.kind(c) == Some(kind)).count();
+        let (p, e) = if topo.hybrid() { (count("P"), count("E")) } else { (topo.cores.len(), 0) };
+        let line = |(top, at_top, all): (f64, usize, f64), cores: usize| {
+            let on = match at_top {
+                n if n >= cores => "all cores".to_string(),
+                1 => "1 core".to_string(),
+                n => format!("1–{n} cores"),
+            };
+            if at_top >= cores { format!("{top:.1} GHz on {on}") } else { format!("{top:.1} GHz on {on}, {all:.1} GHz on all {cores}") }
+        };
+        let label = if topo.hybrid() { "Max turbo, P-cores" } else { "Max turbo" };
+        if let Some(t) = turbo.and_then(|v| i::turbo(v, p)) {
+            s.kv_level(label, line(t, p), Level::Normal, Some("The highest clocks the CPU allows itself (its turbo table); temperature and power limits can hold it lower.".into()));
+        }
+        if e > 0
+            && let Some(t) = turbo_e.and_then(|v| i::turbo(v, e))
+        {
+            s.kv("Max turbo, E-cores", line(t, e));
+        }
+        if let (Some(u), Some(v)) = (unit, info)
+            && let Some(w) = i::tdp(v, i::power_unit(u))
+        {
+            s.kv_level(
+                "TDP (base power)",
+                format!("{w:.0} W"),
+                Level::Normal,
+                Some("Intel's Processor Base Power. A laptop or board can let the CPU draw more for a while (PL2), or hold it lower.".into()),
+            );
+        }
+        if s.rows.is_empty() {
+            s.note("The CPU did not report its turbo table or TDP.");
+        }
+        vec![s]
     }
 
     fn hwtest(&self) -> String {
