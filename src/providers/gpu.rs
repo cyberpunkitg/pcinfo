@@ -180,7 +180,7 @@ impl GpuProvider for GenericGpu {
 
     fn telemetry(&self) -> Result<Box<dyn Source>, String> {
         Err(match self.gpu.vendor {
-            Vendor::Intel => "temperature and power of Intel graphics are not read yet (planned: Intel IGCL); load and memory use come from Windows",
+            Vendor::Intel => "temperature and clocks of Intel graphics are not read (their power is the CPU sensor \"Integrated graphics power (GT)\"); load and memory use come from Windows",
             _ => "no temperature or power readings for this GPU; load and memory use come from Windows",
         }
         .into())

@@ -366,10 +366,16 @@ pub fn collect() -> Vec<Section> {
              CCD), package power, and from the SMU (Ryzen 7000 / 9000) the core, SoC and other voltages, per-core clocks \
              and PPT / TDC / EDC against their limits. They are shown live on the Sensors tab.",
         );
+    } else if id.vendor == "GenuineIntel" {
+        sensors.note(
+            "Through the free PawnIO driver (pawnio.eu), when PC Info runs as administrator: the temperature of each core \
+             and of the package against the throttle point (TjMax minus its offset), package / core / graphics / DRAM \
+             power and the core voltage (VID). They are shown live on the Sensors tab.",
+        );
     } else {
         sensors.note(
-            "Not read on this CPU yet: PC Info reads CPU temperature and power on AMD Ryzen so far; Intel support is \
-             planned. The Sensors tab shows the ACPI thermal zone, a rough temperature from the firmware.",
+            "Not read on this CPU: PC Info reads CPU temperature and power on AMD Ryzen and Intel Core. The Sensors tab \
+             shows the ACPI thermal zone, a rough temperature from the firmware.",
         );
     }
 

@@ -99,6 +99,16 @@ steps of opening the GPU, `PCINFO_STRESS_FAULT=<logical processor>|vram|3d` inje
 
 Third-party components and their licenses: [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md).
 
+## Tested hardware
+
+| Machine | CPU | GPU | Memory | What was checked |
+|---|---|---|---|---|
+| Desktop (ASUS ROG STRIX X870E-H) | Ryzen 7 9850X3D | Radeon RX 9070 XT | DDR5-5600, 2 × 16 GB | everything: sensors incl. SMU table, DDR5 timings, GPU tuning and crash protection, FreeSync, stress tests, benchmarks |
+| Laptop MSI GF63 12UC | Core i5-12450H (4 P + 4 E) | UHD Graphics + RTX 3050 Laptop (Optimus) | DDR4-3200, 2 × 8 GB | Intel CPU sensors (per-core temperatures, TjMax and TCC offset, RAPL power, VID), DDR4 timings, P/E core labels, NVIDIA sensors through NVML and the sleeping GPU, GPU choice for tests |
+| Laptop MSI (Ryzen 6000) | Ryzen 7 / 5 6000 (Rembrandt) | Radeon 660M + RTX 4050 Laptop | DDR5 | starts and runs the 3D score, AMD integrated GPU through ADLX, NVIDIA through NVML; CPU sensors not checked (no PawnIO) |
+
+Not checked yet: **G-SYNC** (needs a monitor on an NVIDIA GPU's port), Intel desktop CPUs, Intel Core Ultra (Meteor / Arrow / Lunar Lake: no timings yet), NVIDIA desktop cards, Ryzen 5000 and older (CPU sensors and timings are read on Ryzen 7000 / 9000 with DDR5), Radeon RX 6000 / 7000. Intel Arc and Intel integrated graphics show only what Windows reports. **Testers wanted**: run `pcinfo.exe --hwtest` (as administrator, with PawnIO for the CPU part) and open an issue with the file.
+
 ## PawnIO (optional)
 
 With the free [PawnIO](https://pawnio.eu) driver installed and PC Info running as administrator, the Memory tab
