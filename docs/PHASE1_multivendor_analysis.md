@@ -475,3 +475,26 @@ License Agreement: использование «только на платфор
 - Исправление: Ctrl+Shift+O — горячая клавиша оверлея AMD Adrenalin (она забирала нажатие). По умолчанию теперь
   Ctrl+Alt+O, выбор из списка (`window::HOTKEYS`, без сочетаний AMD / NVIDIA / Game Bar) внизу списка вкладок,
   сохраняется в settings.json (`overlay_hotkey`); если сочетание занято другой программой, под выбором предупреждение.
+
+## 25. Оверлей: частота, нагрузка, FreeSync / G-SYNC (2026-12-08)
+
+- Частота: по умолчанию 250 мс вместо 500, выбор 100 / 250 / 500 / 1000 мс под переключателем
+  (`overlay_refresh_ms` в settings.json, `overlay::set_refresh_ms`). Чтобы частое обновление имело смысл, ETW
+  отдаёт буферы каждые 100 мс (`EVENT_TRACE_USE_MS_FLUSH_TIMER` = 0x10, `FlushTimer` = 100) вместо раза в
+  секунду; `DELIVERY_LAG_S` уменьшен до 1.5 с.
+- Нагрузка:
+  - `EnableTraceEx2` с фильтром `EVENT_FILTER_TYPE_EVENT_ID` (только Present Start 42 / 1): остальные события
+    провайдеров DXGI и D3D9 отбрасывает сама Windows (если фильтр не принят — без него, как раньше). Проверка:
+    `--fps 4` — 225 событий на ~60 кадров/с двух программ;
+  - потоки оверлея, окна, ETW и VRR — `THREAD_PRIORITY_BELOW_NORMAL`;
+  - окно: шрифты и DC для измерения создаются один раз на масштаб, битмап переиспользуется при том же размере,
+    перерисовка пропускается, если `Data`, `Config` и монитор не изменились; `SetWindowPos(TOPMOST)` не чаще
+    раза в 2 с; в проходе альфы корни считаются только в углах, цвет фона с прозрачностью — один раз;
+  - `stats` копирует только окно 5 с, имя exe кэшируется по pid.
+- Строка Sync: `collect::display::vrr_of(gdi)` — дисплей Windows → провайдер видеокарты с тем же LUID →
+  `displays()` по имени → `Vrr` драйвера и диапазон из EDID (`vrr_range`). Монитор игры — `MonitorFromWindow`
+  + `MONITORINFOEXW.szDevice`. Запрос в отдельном потоке раз в 15 с или при смене монитора (драйверы медленные).
+  Текст: «FreeSync on · 48–180 Hz · working / working (LFC) / above range: cap the frame rate / below range»,
+  «off (turn it on in the driver)», «not supported by this monitor». На этом ПК: Odyssey G50F — FreeSync on,
+  48–180 Hz; Philips HDTV — не поддерживается. «Работает» означает: VRR включён и частота кадров в диапазоне
+  (AMD не сообщает, активен ли VRR в данный момент; у NVIDIA `in_vrr_mode` учтён в `enabled`).

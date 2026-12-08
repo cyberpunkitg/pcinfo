@@ -17,13 +17,37 @@ use windows::Win32::UI::Input::KeyboardAndMouse::{HOT_KEY_MODIFIERS, MOD_ALT, MO
 use windows::Win32::UI::WindowsAndMessaging::*;
 use windows::core::w;
 
+/// How a row's value is coloured.
+#[derive(Clone, Copy, PartialEq, Eq, Debug, Default)]
+pub enum Tone {
+    #[default]
+    Normal,
+    Good,
+    Warn,
+    Dim,
+}
+
+/// One line below the chart: ("GPU", "62 °C · 210 W · 6.1 / 16 GB").
+#[derive(Clone, PartialEq, Debug, Default)]
+pub struct Row {
+    pub label: String,
+    pub value: String,
+    pub tone: Tone,
+}
+
+impl Row {
+    pub fn new(label: &str, value: String) -> Row {
+        Row { label: label.to_string(), value, tone: Tone::Normal }
+    }
+}
+
 /// What the panel shows. The main program fills it.
-#[derive(Clone, Default)]
+#[derive(Clone, Default, PartialEq)]
 pub struct Data {
     /// The game's frame statistics, None while it shows no frames.
     pub frames: Option<Stats>,
-    /// Lines below the chart: ("GPU", "62 °C · 210 W · 6.1 / 16 GB").
-    pub rows: Vec<(String, String)>,
+    /// Lines below the chart.
+    pub rows: Vec<Row>,
     /// The last line, dimmed: the game's process and resolution.
     pub footer: String,
 }
@@ -37,7 +61,7 @@ pub enum Corner {
     BottomRight,
 }
 
-#[derive(Clone, Copy, Debug)]
+#[derive(Clone, Copy, Debug, PartialEq)]
 pub struct Config {
     pub corner: Corner,
     /// Background opacity, 0–255 (text stays opaque).
@@ -121,6 +145,8 @@ impl Overlay {
         std::thread::Builder::new()
             .name("overlay-window".into())
             .spawn(move || unsafe {
+                use windows::Win32::System::Threading::{GetCurrentThread, SetThreadPriority, THREAD_PRIORITY_BELOW_NORMAL};
+                let _ = SetThreadPriority(GetCurrentThread(), THREAD_PRIORITY_BELOW_NORMAL);
                 let inst = GetModuleHandleW(None).unwrap_or_default();
                 let class = w!("PCInfoOverlay");
                 let wc = WNDCLASSW { lpfnWndProc: Some(wndproc), hInstance: inst.into(), lpszClassName: class, ..Default::default() };
@@ -193,6 +219,8 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) 
                 let _ = ShowWindow(hwnd, if wp.0 != 0 { SW_SHOWNOACTIVATE } else { SW_HIDE });
             }
             if wp.0 != 0 {
+                // Shown again: draw even if the values did not change.
+                LAST.with(|l| *l.borrow_mut() = None);
                 redraw(hwnd);
             }
             LRESULT(0)
@@ -282,6 +310,66 @@ impl Drop for Canvas {
     }
 }
 
+/// The three fonts of one scale and a memory DC for measuring text, kept between redraws.
+struct Fonts {
+    scale: f32,
+    big: HFONT,
+    small: HFONT,
+    bold: HFONT,
+    dc: HDC,
+}
+
+impl Fonts {
+    fn new(k: f32) -> Fonts {
+        let s = |v: i32| (v as f32 * k).round() as i32;
+        Fonts { scale: k, big: font(s(40), true), small: font(s(13), false), bold: font(s(13), true), dc: unsafe { CreateCompatibleDC(None) } }
+    }
+
+    /// Width of `s` in pixels with font `f`.
+    fn measure(&self, f: HFONT, s: &str) -> i32 {
+        let w: Vec<u16> = s.encode_utf16().collect();
+        unsafe {
+            let old = SelectObject(self.dc, f.into());
+            let mut size = SIZE::default();
+            let _ = GetTextExtentPoint32W(self.dc, &w, &mut size);
+            SelectObject(self.dc, old);
+            size.cx
+        }
+    }
+}
+
+impl Drop for Fonts {
+    fn drop(&mut self) {
+        unsafe {
+            let _ = DeleteObject(self.big.into());
+            let _ = DeleteObject(self.small.into());
+            let _ = DeleteObject(self.bold.into());
+            let _ = DeleteDC(self.dc);
+        }
+    }
+}
+
+thread_local! {
+    static FONTS: std::cell::RefCell<Option<Fonts>> = const { std::cell::RefCell::new(None) };
+    /// The bitmap of the last redraw, reused while the panel keeps its size.
+    static CANVAS: std::cell::RefCell<Option<Canvas>> = const { std::cell::RefCell::new(None) };
+    /// What was drawn last and where, to skip redraws that would change nothing.
+    static LAST: std::cell::RefCell<Option<(Data, Config, isize)>> = const { std::cell::RefCell::new(None) };
+    /// When the window last re-asserted being topmost.
+    static TOPMOST_AT: std::cell::Cell<Option<std::time::Instant>> = const { std::cell::Cell::new(None) };
+}
+
+/// Runs `f` with this thread's fonts for scale `k`.
+fn with_fonts<R>(k: f32, f: impl FnOnce(&Fonts) -> R) -> R {
+    FONTS.with(|cell| {
+        let mut cell = cell.borrow_mut();
+        if cell.as_ref().is_none_or(|x| x.scale != k) {
+            *cell = Some(Fonts::new(k));
+        }
+        f(cell.as_ref().unwrap())
+    })
+}
+
 fn font(px: i32, bold: bool) -> HFONT {
     unsafe {
         CreateFontW(
@@ -303,20 +391,6 @@ fn font(px: i32, bold: bool) -> HFONT {
     }
 }
 
-/// Width of `s` in pixels with font `f`.
-fn measure(f: HFONT, s: &str) -> i32 {
-    let w: Vec<u16> = s.encode_utf16().collect();
-    unsafe {
-        let dc = CreateCompatibleDC(None);
-        let old = SelectObject(dc, f.into());
-        let mut size = SIZE::default();
-        let _ = GetTextExtentPoint32W(dc, &w, &mut size);
-        SelectObject(dc, old);
-        let _ = DeleteDC(dc);
-        size.cx
-    }
-}
-
 fn text(dc: HDC, f: HFONT, x: i32, y: i32, rgb: u32, s: &str) -> i32 {
     let w: Vec<u16> = s.encode_utf16().collect();
     unsafe {
@@ -331,36 +405,76 @@ fn text(dc: HDC, f: HFONT, x: i32, y: i32, rgb: u32, s: &str) -> i32 {
 }
 
 /// Draws the panel and puts it in its corner of the screen the foreground window is on.
+/// Nothing happens when neither the values, the settings nor the monitor changed.
 fn redraw(hwnd: HWND) {
     let Some(shared) = SHARED.lock().unwrap().clone() else { return };
     let data = shared.data.lock().unwrap_or_else(|e| e.into_inner()).clone();
     let cfg = *shared.config.lock().unwrap_or_else(|e| e.into_inner());
-    let Some(c) = paint(&data, &cfg) else { return };
-    place(hwnd, &c, &cfg);
+    let mon = unsafe { MonitorFromWindow(GetForegroundWindow(), MONITOR_DEFAULTTOPRIMARY) };
+    let key = (data, cfg, mon.0 as isize);
+    let same = LAST.with(|l| l.borrow().as_ref() == Some(&key));
+    if same {
+        keep_topmost(hwnd, false);
+        return;
+    }
+    CANVAS.with(|cell| {
+        let mut cell = cell.borrow_mut();
+        if paint(&key.0, &cfg, &mut cell) {
+            place(hwnd, cell.as_ref().unwrap(), &cfg, mon);
+        }
+    });
+    LAST.with(|l| *l.borrow_mut() = Some(key));
 }
 
-/// The panel as a premultiplied 32-bit bitmap.
-fn paint(data: &Data, cfg: &Config) -> Option<Canvas> {
+/// Games may make themselves topmost too: stay above them (every couple of seconds is
+/// enough, `now` forces it).
+fn keep_topmost(hwnd: HWND, now: bool) {
+    let due = TOPMOST_AT.with(|t| now || t.get().is_none_or(|at| at.elapsed().as_secs_f32() >= 2.0));
+    if due {
+        unsafe {
+            let _ = SetWindowPos(hwnd, Some(HWND_TOPMOST), 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE);
+        }
+        TOPMOST_AT.with(|t| t.set(Some(std::time::Instant::now())));
+    }
+}
+
+fn tone_color(t: Tone) -> u32 {
+    match t {
+        Tone::Normal => TEXT,
+        Tone::Good => GOOD,
+        Tone::Warn => WARN,
+        Tone::Dim => DIM,
+    }
+}
+
+/// Draws the panel into `canvas` (reused when the size is the same) as a premultiplied
+/// 32-bit bitmap. False if no bitmap could be made.
+fn paint(data: &Data, cfg: &Config, canvas: &mut Option<Canvas>) -> bool {
     let k = cfg.scale.clamp(0.5, 3.0);
+    with_fonts(k, |f| paint_with(data, cfg, f, canvas))
+}
+
+fn paint_with(data: &Data, cfg: &Config, fonts: &Fonts, canvas: &mut Option<Canvas>) -> bool {
+    let k = fonts.scale;
     let s = |v: i32| (v as f32 * k).round() as i32;
+    let (big, small, bold) = (fonts.big, fonts.small, fonts.bold);
     // Wide enough for the longest line.
     let width = {
-        let small = font(s(13), false);
-        let longest = data.rows.iter().map(|(_, v)| measure(small, v) + s(44)).chain(std::iter::once(measure(small, &data.footer))).max().unwrap_or(0);
-        unsafe {
-            let _ = DeleteObject(small.into());
-        }
+        let longest = data.rows.iter().map(|r| fonts.measure(small, &r.value) + s(44)).chain(std::iter::once(fonts.measure(small, &data.footer))).max().unwrap_or(0);
         (s(14) + longest + s(14)).max(s(280))
     };
     let row_h = s(19);
     let height = s(8 + 48 + 6 + 36 + 8) + row_h * data.rows.len() as i32 + s(22);
-    let mut c = Canvas::new(width, height)?;
+    if canvas.as_ref().is_none_or(|c| c.w != width || c.h != height) {
+        *canvas = None;
+        *canvas = Canvas::new(width, height);
+    }
+    let Some(c) = canvas.as_mut() else { return false };
     c.rect(0, 0, width, height, BG);
     c.rect(0, 0, s(4), height, ACCENT);
     unsafe {
         SetBkMode(c.dc, TRANSPARENT);
     }
-    let (big, small, bold) = (font(s(40), true), font(s(13), false), font(s(13), true));
     let x0 = s(14);
     // Frame rate, large, coloured by how smooth it is; the details to its right.
     match &data.frames {
@@ -410,46 +524,56 @@ fn paint(data: &Data, cfg: &Config) -> Option<Canvas> {
     }
     // Sensor rows.
     let mut y = gy + gh + s(8);
-    for (label, value) in &data.rows {
-        text(c.dc, bold, x0, y, ACCENT, label);
-        text(c.dc, small, x0 + s(44), y, TEXT, value);
+    for r in &data.rows {
+        text(c.dc, bold, x0, y, ACCENT, &r.label);
+        text(c.dc, small, x0 + s(44), y, tone_color(r.tone), &r.value);
         y += row_h;
     }
     text(c.dc, small, x0, y + s(2), DIM, &data.footer);
-    unsafe {
-        let _ = DeleteObject(big.into());
-        let _ = DeleteObject(small.into());
-        let _ = DeleteObject(bold.into());
-    }
     // GDI leaves alpha at 0: give every pixel the panel's opacity (text fully opaque),
     // round the corners, and premultiply as UpdateLayeredWindow wants.
     let radius = s(8) as f32;
     let (w, h) = (width, height);
     let opacity = cfg.opacity as u32;
     let px = c.px();
+    let pm = |rgb: u32, a: u32| {
+        let ch = |v: u32| (v * a / 255) & 0xFF;
+        (a << 24) | (ch(rgb >> 16) << 16) | (ch((rgb >> 8) & 0xFF) << 8) | ch(rgb & 0xFF)
+    };
+    // The background colours become the same pixel every time: compute it once.
+    let (bg, panel) = (pm(BG, opacity), pm(PANEL, opacity));
+    let r = radius.ceil() as i32;
     for yy in 0..h {
+        let corner_row = yy < r || yy >= h - r;
         for xx in 0..w {
             let i = (yy * w + xx) as usize;
             let rgb = px[i] & 0xFFFFFF;
-            // Distance outside the rounded corner.
-            let cx = if (xx as f32) < radius { radius - xx as f32 - 0.5 } else if xx as f32 > w as f32 - radius { xx as f32 + 0.5 - (w as f32 - radius) } else { 0.0 };
-            let cy = if (yy as f32) < radius { radius - yy as f32 - 0.5 } else if yy as f32 > h as f32 - radius { yy as f32 + 0.5 - (h as f32 - radius) } else { 0.0 };
-            let inside = (radius + 0.5 - (cx * cx + cy * cy).sqrt()).clamp(0.0, 1.0);
-            let base = if rgb == BG || rgb == PANEL { opacity } else { 255 };
-            let a = (base as f32 * inside) as u32;
-            let pm = |ch: u32| (ch * a / 255) & 0xFF;
-            px[i] = (a << 24) | (pm(rgb >> 16) << 16) | (pm((rgb >> 8) & 0xFF) << 8) | pm(rgb & 0xFF);
+            let inside = if corner_row && (xx < r || xx >= w - r) {
+                // Distance outside the rounded corner.
+                let cx = if (xx as f32) < radius { radius - xx as f32 - 0.5 } else if xx as f32 > w as f32 - radius { xx as f32 + 0.5 - (w as f32 - radius) } else { 0.0 };
+                let cy = if (yy as f32) < radius { radius - yy as f32 - 0.5 } else if yy as f32 > h as f32 - radius { yy as f32 + 0.5 - (h as f32 - radius) } else { 0.0 };
+                (radius + 0.5 - (cx * cx + cy * cy).sqrt()).clamp(0.0, 1.0)
+            } else {
+                1.0
+            };
+            px[i] = if inside >= 1.0 && rgb == BG {
+                bg
+            } else if inside >= 1.0 && rgb == PANEL {
+                panel
+            } else {
+                let base = if rgb == BG || rgb == PANEL { opacity } else { 255 };
+                pm(rgb, (base as f32 * inside) as u32)
+            };
         }
     }
-    Some(c)
+    true
 }
 
-fn place(hwnd: HWND, c: &Canvas, cfg: &Config) {
+fn place(hwnd: HWND, c: &Canvas, cfg: &Config, mon: HMONITOR) {
     let s = |v: i32| (v as f32 * cfg.scale.clamp(0.5, 3.0)).round() as i32;
     let (w, h) = (c.w, c.h);
     // Position: the chosen corner of the monitor with the foreground window.
     unsafe {
-        let mon = MonitorFromWindow(GetForegroundWindow(), MONITOR_DEFAULTTOPRIMARY);
         let mut mi = MONITORINFO { cbSize: size_of::<MONITORINFO>() as u32, ..Default::default() };
         let _ = GetMonitorInfoW(mon, &mut mi);
         let r = mi.rcMonitor;
@@ -467,14 +591,17 @@ fn place(hwnd: HWND, c: &Canvas, cfg: &Config) {
         let src = POINT::default();
         let blend = BLENDFUNCTION { BlendOp: AC_SRC_OVER as u8, SourceConstantAlpha: 255, AlphaFormat: AC_SRC_ALPHA as u8, ..Default::default() };
         let _ = UpdateLayeredWindow(hwnd, None, Some(&pos), Some(&size), Some(c.dc), Some(&src), COLORREF(0), Some(&blend), ULW_ALPHA);
-        // Games may make themselves topmost too: stay above them.
-        let _ = SetWindowPos(hwnd, Some(HWND_TOPMOST), 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE);
     }
+    keep_topmost(hwnd, false);
 }
 
 /// Saves the panel for `data` as a PNG (for checking the look without a screen capture).
 pub fn save_png(data: &Data, cfg: &Config, path: &std::path::Path) -> Result<(), String> {
-    let mut c = paint(data, cfg).ok_or("drawing failed")?;
+    let mut canvas = None;
+    if !paint(data, cfg, &mut canvas) {
+        return Err("drawing failed".into());
+    }
+    let mut c = canvas.unwrap();
     let (w, h) = (c.w as u32, c.h as u32);
     // Un-premultiply onto a dark grey backdrop so the translucency shows.
     let mut raw = Vec::with_capacity(((w * 4 + 1) * h) as usize);
@@ -547,9 +674,10 @@ mod tests {
         let data = Data {
             frames: Some(Stats { fps: 144.0, avg_fps: 141.3, low1_fps: 98.0, frametime_ms: 6.9, history_ms: hist }),
             rows: vec![
-                ("GPU".into(), "61 °C · hot 74 °C · 248 W · 97 % · 6.1 / 16 GB".into()),
-                ("CPU".into(), "68 °C · 88 W · 34 %".into()),
-                ("RAM".into(), "14.2 / 32 GB".into()),
+                Row::new("GPU", "61 °C · hot 74 °C · 248 W · 97 % · 6.1 / 16 GB".into()),
+                Row::new("CPU", "68 °C · 88 W · 34 %".into()),
+                Row::new("RAM", "14.2 / 32 GB".into()),
+                Row { tone: Tone::Good, ..Row::new("Sync", "FreeSync on · 48–180 Hz · in range".into()) },
             ],
             footer: "FortniteClient-Win64-Shipping.exe · 2560×1440".into(),
         };

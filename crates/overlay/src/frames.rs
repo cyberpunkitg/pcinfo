@@ -88,9 +88,13 @@ pub struct Stats {
     pub history_ms: Vec<f32>,
 }
 
-/// ETW hands events over in batches about once a second, so the newest present is up to
-/// this old (seconds) while a program still draws.
-const DELIVERY_LAG_S: f64 = 2.5;
+/// LogFileMode flag: FlushTimer is in milliseconds (Windows 8+; missing from the bindings).
+const EVENT_TRACE_USE_MS_FLUSH_TIMER: u32 = 0x10;
+/// How often ETW hands the collected events over (ms).
+const FLUSH_MS: u32 = 100;
+/// The newest present may be this old (seconds) while a program still draws: delivery is
+/// late by up to a flush, and a game may stall briefly (loading).
+const DELIVERY_LAG_S: f64 = 1.5;
 
 /// Statistics from present timestamps (seconds, oldest first). The windows ("last second",
 /// "last few seconds") end at the newest present, because events arrive late.
@@ -120,6 +124,15 @@ pub struct Frames {
     thread: Option<std::thread::JoinHandle<()>>,
 }
 
+/// EVENT_FILTER_EVENT_ID with room for one id.
+#[repr(C)]
+struct EventIdFilter {
+    filter_in: u8,
+    reserved: u8,
+    count: u16,
+    id: u16,
+}
+
 fn wide(s: &str) -> Vec<u16> {
     s.encode_utf16().chain(Some(0)).collect()
 }
@@ -135,8 +148,10 @@ fn properties() -> Vec<u8> {
         (*p).Wnode.Flags = WNODE_FLAG_TRACED_GUID;
         // Timestamps in QueryPerformanceCounter ticks.
         (*p).Wnode.ClientContext = 1;
-        (*p).LogFileMode = EVENT_TRACE_REAL_TIME_MODE;
-        (*p).FlushTimer = 1;
+        // Hand buffers over every FLUSH_MS (not the default once a second), so the overlay's
+        // numbers are fresh at a few refreshes per second.
+        (*p).LogFileMode = EVENT_TRACE_REAL_TIME_MODE | EVENT_TRACE_USE_MS_FLUSH_TIMER;
+        (*p).FlushTimer = FLUSH_MS;
         (*p).LoggerNameOffset = size_of::<EVENT_TRACE_PROPERTIES>() as u32;
     }
     buf
@@ -180,9 +195,17 @@ pub fn start() -> Result<Frames, String> {
         }
         e
     };
-    for (guid, what) in [(DXGI, "DXGI"), (D3D9, "Direct3D 9")] {
+    for (guid, id, what) in [(DXGI, DXGI_PRESENT_START, "DXGI"), (D3D9, D3D9_PRESENT_START, "Direct3D 9")] {
         // Keyword 0: the present events carry no keyword. Level 5 (verbose) takes all levels.
-        let r = unsafe { EnableTraceEx2(session, &guid, EVENT_CONTROL_CODE_ENABLE_PROVIDER.0, 5, 0, 0, 0, None) };
+        // The event id filter makes Windows drop the provider's other events before they
+        // reach the session (Windows 8.1+); without it everything arrives and on_event skips it.
+        let mut filter = EventIdFilter { filter_in: 1, reserved: 0, count: 1, id };
+        let desc = EVENT_FILTER_DESCRIPTOR { Ptr: &mut filter as *mut _ as u64, Size: size_of::<EventIdFilter>() as u32, Type: EVENT_FILTER_TYPE_EVENT_ID };
+        let params = ENABLE_TRACE_PARAMETERS { Version: ENABLE_TRACE_PARAMETERS_VERSION_2, EnableFilterDesc: &desc as *const _ as *mut _, FilterDescCount: 1, ..Default::default() };
+        let mut r = unsafe { EnableTraceEx2(session, &guid, EVENT_CONTROL_CODE_ENABLE_PROVIDER.0, 5, 0, 0, 0, Some(&params)) };
+        if r != ERROR_SUCCESS {
+            r = unsafe { EnableTraceEx2(session, &guid, EVENT_CONTROL_CODE_ENABLE_PROVIDER.0, 5, 0, 0, 0, None) };
+        }
         check(r, &format!("enabling {what} events")).map_err(stop)?;
     }
     let mut name_buf = wide(SESSION);
@@ -197,6 +220,10 @@ pub fn start() -> Result<Frames, String> {
     let thread = std::thread::Builder::new()
         .name("frames-etw".into())
         .spawn(move || unsafe {
+            // Timestamps come from the system, so a late callback costs no precision: let the
+            // game's threads go first.
+            use windows::Win32::System::Threading::{GetCurrentThread, SetThreadPriority, THREAD_PRIORITY_BELOW_NORMAL};
+            let _ = SetThreadPriority(GetCurrentThread(), THREAD_PRIORITY_BELOW_NORMAL);
             // Blocks, calling on_event, until the session stops.
             let _ = ProcessTrace(&[trace], None, None);
         })
@@ -209,7 +236,15 @@ impl Frames {
     pub fn stats(&self, pid: u32) -> Option<Stats> {
         let f = qpc_freq();
         let now = qpc_now() as f64 / f;
-        let times: Vec<f64> = presents().lock().unwrap_or_else(|e| e.into_inner()).get(&pid)?.iter().map(|&t| t as f64 / f).collect();
+        // Only the statistics window is copied (the lock is held briefly).
+        let times: Vec<f64> = {
+            let p = presents().lock().unwrap_or_else(|e| e.into_inner());
+            let q = p.get(&pid)?;
+            let last = *q.back()?;
+            let from = (WINDOW_S * f) as i64;
+            let n = q.iter().rev().take_while(|&&t| last - t <= from).count();
+            q.iter().skip(q.len() - n).map(|&t| t as f64 / f).collect()
+        };
         // Nothing new for a while: the program stopped drawing (minimised, closed).
         if now - times.last()? > DELIVERY_LAG_S {
             return None;

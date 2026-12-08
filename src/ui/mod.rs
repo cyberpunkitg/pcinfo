@@ -272,6 +272,20 @@ impl App {
                 crate::overlay::set_hotkey(&self.settings.overlay_hotkey);
                 settings_write(&self.settings);
             }
+            let mut ms = self.settings.overlay_refresh_ms;
+            ui.horizontal(|ui| {
+                ui.label(RichText::new("Refresh").small());
+                egui::ComboBox::from_id_salt("overlay-refresh").selected_text(format!("{ms} ms")).show_ui(ui, |ui| {
+                    for v in OVERLAY_REFRESH {
+                        ui.selectable_value(&mut ms, v, format!("{v} ms"));
+                    }
+                });
+            });
+            if ms != self.settings.overlay_refresh_ms {
+                self.settings.overlay_refresh_ms = ms;
+                crate::overlay::set_refresh_ms(ms);
+                settings_write(&self.settings);
+            }
             if !crate::overlay::hotkey_ok() {
                 ui.label(RichText::new("This hotkey is taken by another program: choose another.").small().color(egui::Color32::from_rgb(240, 194, 74)));
             }
@@ -511,6 +525,16 @@ pub struct Settings {
     /// The overlay's hotkey, one of `pcinfo_overlay::window::HOTKEYS`.
     #[serde(default = "default_hotkey")]
     pub overlay_hotkey: String,
+    /// How often the overlay refreshes (ms), one of `OVERLAY_REFRESH`.
+    #[serde(default = "default_refresh")]
+    pub overlay_refresh_ms: u32,
+}
+
+/// Overlay refresh intervals to choose from (ms).
+pub const OVERLAY_REFRESH: [u32; 4] = [100, 250, 500, 1000];
+
+fn default_refresh() -> u32 {
+    250
 }
 
 fn default_hotkey() -> String {
@@ -523,7 +547,7 @@ fn yes() -> bool {
 
 impl Default for Settings {
     fn default() -> Settings {
-        Settings { close_to_tray: true, start_as_admin: true, overlay_hotkey: default_hotkey() }
+        Settings { close_to_tray: true, start_as_admin: true, overlay_hotkey: default_hotkey(), overlay_refresh_ms: default_refresh() }
     }
 }
 

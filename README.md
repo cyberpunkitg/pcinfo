@@ -104,7 +104,11 @@ Third-party components and their licenses: [THIRD_PARTY_NOTICES.md](THIRD_PARTY_
 "Game overlay" at the bottom of the tab list (or **Ctrl+Alt+O**, changeable: Ctrl+Shift+O is taken by AMD Software's own overlay) shows a small panel in the top-left corner over
 games: frame rate (green from 60, yellow from 30), average, 1 % low, the last frame time and a chart of recent frame
 times (hitches in red), then GPU temperature, hotspot, power, load and video memory, CPU temperature, power and load,
-and RAM. The game is the program in front that draws frames. Clicks pass through the panel and it never takes the
+and RAM, and a **Sync** line: whether FreeSync / G-SYNC is on for the game's monitor and whether the frame rate is
+inside its range ("working", "working (LFC)", or "above range: cap the frame rate"). The panel refreshes every
+250 ms by default (100 / 250 / 500 / 1000 ms under the switch) and is built to cost the game next to nothing: its
+threads run below normal priority, it redraws only when a value changed, Windows filters the traced events down to
+presents, and the driver is asked about VRR only every 15 s. The game is the program in front that draws frames. Clicks pass through the panel and it never takes the
 focus. Frame times come from Windows' event tracing (the same events PresentMon uses): nothing is injected into the
 game, so anti-cheat systems are not involved. It is visible over borderless and windowed games, not over exclusive
 fullscreen. `pcinfo --fps [seconds]` prints the frame rates of the programs that draw.

@@ -307,6 +307,29 @@ fn monitor_section(
     s
 }
 
+/// Variable refresh rate of one monitor right now, for the game overlay.
+#[derive(Clone, Debug)]
+pub struct VrrNow {
+    /// "FreeSync", "G-SYNC".
+    pub name: &'static str,
+    pub supported: bool,
+    pub enabled: bool,
+    /// The refresh range VRR works in (from the EDID), if known.
+    pub range: Option<(u32, u32)>,
+}
+
+/// VRR of the monitor Windows calls `gdi` (`\\.\DISPLAY1`), as its GPU's driver reports it.
+/// None when the driver tells nothing (Intel, Microsoft Basic Display).
+pub fn vrr_of(gdi: &str) -> Option<VrrNow> {
+    let d = displays_win::displays().into_iter().find(|d| d.gdi.eq_ignore_ascii_case(gdi))?;
+    let same = |l: &LUID| l.LowPart == d.adapter.LowPart && l.HighPart == d.adapter.HighPart;
+    let p = crate::providers::gpu::all().into_iter().find(|p| same(&p.gpu().luid))?;
+    let v = p.displays().into_iter().find(|x| x.name == d.name)?.vrr?;
+    let e = displays_win::edid(&d.device_path).and_then(|raw| edid::parse(&raw));
+    let (range, _) = vrr_range(e.as_ref(), v.supported);
+    Some(VrrNow { name: v.name, supported: v.supported, enabled: v.enabled, range })
+}
+
 /// The VRR range and where it comes from.
 fn vrr_range(edid: Option<&Edid>, freesync: bool) -> (Option<(u32, u32)>, &'static str) {
     let Some(x) = edid else { return (None, "") };
