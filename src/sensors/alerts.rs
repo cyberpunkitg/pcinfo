@@ -87,7 +87,7 @@ pub fn recent() -> Vec<(String, String)> {
     with(|s| s.recent.clone())
 }
 
-fn matches(pattern: &str, id: &str) -> bool {
+pub(crate) fn matches(pattern: &str, id: &str) -> bool {
     match pattern.split_once('*') {
         Some((pre, suf)) => id.len() >= pre.len() + suf.len() && id.starts_with(pre) && id.ends_with(suf) && !id[pre.len()..id.len() - suf.len()].contains('.'),
         None => id == pattern,

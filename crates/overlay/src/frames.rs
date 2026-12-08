@@ -252,6 +252,14 @@ impl Frames {
         stats_from(&times)
     }
 
+    /// Present timestamps of one process newer than `after` (QPC ticks; 0 = all kept), and
+    /// the ticks per second. For session recording: call at least every few seconds.
+    pub fn presents_after(&self, pid: u32, after: i64) -> (Vec<i64>, f64) {
+        let p = presents().lock().unwrap_or_else(|e| e.into_inner());
+        let v = p.get(&pid).map(|q| q.iter().copied().filter(|&t| t > after).collect()).unwrap_or_default();
+        (v, qpc_freq())
+    }
+
     /// Processes that drew in the last second, with their frame rate, busiest first.
     pub fn active(&self) -> Vec<(u32, f64)> {
         let f = qpc_freq();

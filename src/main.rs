@@ -8,6 +8,7 @@ mod crash;
 mod ddc;
 mod export;
 mod fan_curve;
+mod fps_log;
 mod hw;
 mod latency;
 mod model;
@@ -162,6 +163,7 @@ fn main() -> eframe::Result {
     }));
     // Fans run by PC Info go back to the driver's automatic control.
     fan_curve::stop_all();
+    fps_log::recorder().lock().unwrap_or_else(|e| e.into_inner()).stop();
     // A kernel trace session would outlive the process otherwise.
     latency::stop();
     if let Err(e) = &r {

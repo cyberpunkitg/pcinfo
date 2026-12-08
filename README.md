@@ -40,6 +40,10 @@ turned on), and DPC / ISR latency per driver like LatencyMon (Sensors tab, "DPC 
 in the tray); "Alerts" sends a Windows notification when CPU, GPU, hotspot, VRM or drive temperature, RAM load or
 battery charge stays past a limit (each with its own limit, delay and switch).
 
+**Game sessions** (Benchmarks tab): every game played for a minute or more with the overlay on, or with "Record game
+sessions" ticked, is saved with its play time, average FPS, 1 % and 0.1 % lows, hitches over 50 ms and the highest CPU
+and GPU temperatures, so the same game can be compared before and after a change.
+
 **Resizable BAR**: the Motherboard & BIOS tab checks it three ways: the size of the window the BIOS gave the card (any GPU, any Windows: 256 MB means off, a window as large as VRAM means on, and a window placed above 4 GB means Above 4G Decoding is on), Windows' D3D12 GPU upload heaps (Windows 11 24H2+) and AMD Smart Access Memory (ADLX). NVIDIA cards also show their BAR1 size from NVML. When it is off, the tab says what to change (and whether the PC boots in Legacy/CSM mode, which rules it out). The GPU tab lists every PCI memory window of the card.
 
 **Export report** (top bar) saves every tab, the USB log, the process list and a sensor snapshot as one

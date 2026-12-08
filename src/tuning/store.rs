@@ -57,7 +57,9 @@ fn dir() -> Option<PathBuf> {
 }
 
 pub(crate) fn read_json<T: for<'de> Deserialize<'de>>(name: &str) -> Option<T> {
-    serde_json::from_str(&std::fs::read_to_string(dir()?.join(name)).ok()?).ok()
+    // A file saved by Notepad or PowerShell may start with a UTF-8 BOM, which serde rejects.
+    let text = std::fs::read_to_string(dir()?.join(name)).ok()?;
+    serde_json::from_str(text.trim_start_matches('\u{feff}')).ok()
 }
 
 /// Write through a temporary file so a crash never leaves half a file.

@@ -193,12 +193,15 @@ fn run(sensors: crate::sensors::Shared) {
             overlay.set_hotkey(&h);
             hotkey = h;
         }
-        if !is_on() {
-            if shown {
-                overlay.show(false);
-                shown = false;
-                tracing = None;
-            }
+        let on = is_on();
+        if !on && shown {
+            overlay.show(false);
+            shown = false;
+        }
+        // Hidden and not recording game sessions: no trace at all.
+        if !on && !crate::fps_log::recording() {
+            crate::fps_log::recorder().lock().unwrap_or_else(|e| e.into_inner()).stop();
+            tracing = None;
             std::thread::sleep(Duration::from_millis(200));
             continue;
         }
@@ -231,6 +234,18 @@ fn run(sensors: crate::sensors::Shared) {
         if frames.is_none() {
             frames = game.and_then(|(pid, _)| tracing.as_ref()?.stats(pid));
         }
+        if names.len() > 64 {
+            names.clear();
+        }
+        if let Some(t) = tracing.as_ref() {
+            let snap = sensors.lock().unwrap_or_else(|e| e.into_inner()).snapshot.clone();
+            let g = game.map(|(pid, _)| (pid, names.entry(pid).or_insert_with(|| exe_name(pid)).clone()));
+            crate::fps_log::recorder().lock().unwrap_or_else(|e| e.into_inner()).update(g.as_ref().map(|(p, n)| (*p, n.as_str())), t, &snap);
+        }
+        if !on {
+            std::thread::sleep(Duration::from_millis(500));
+            continue;
+        }
         let mut rows = {
             let s = sensors.lock().unwrap_or_else(|e| e.into_inner());
             rows(&s.snapshot)
@@ -239,9 +254,6 @@ fn run(sensors: crate::sensors::Shared) {
             && let Some(v) = VRR.lock().unwrap_or_else(|e| e.into_inner()).1.as_ref()
         {
             rows.push(sync_row(v, frames.as_ref()));
-        }
-        if names.len() > 64 {
-            names.clear();
         }
         let footer = match game {
             Some((pid, (w, h))) => {

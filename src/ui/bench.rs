@@ -85,6 +85,8 @@ impl BenchUi {
             if running {
                 self.live_picture(ui);
             }
+            ui.add_space(8.0);
+            game_sessions(ui);
             ui.add_space(10.0);
             self.results(ui);
             ui.add_space(10.0);
@@ -382,3 +384,54 @@ fn change(now: f64, before: f64, higher: bool) -> RichText {
         text.color(Color32::from_rgb(240, 90, 90)).strong()
     }
 }
+
+/// The FPS history of games played with the overlay or session recording on.
+fn game_sessions(ui: &mut Ui) {
+    let list = crate::fps_log::sessions();
+    egui::CollapsingHeader::new(RichText::new(format!("Game sessions ({})", list.len())).heading()).id_salt("game-sessions").default_open(true).show(ui, |ui| {
+        ui.label(
+            RichText::new(
+                "Every game played for a minute or more while the overlay was on, or with \"Record game sessions\" ticked in the side panel. \
+                 Pauses (loading, alt-tab) are left out. Compare the same game before and after a change.",
+            )
+            .weak(),
+        );
+        if list.is_empty() {
+            return;
+        }
+        ui.add_space(4.0);
+        // Per game: the best average so far, to show each session against it.
+        let mut best: std::collections::HashMap<&str, f64> = Default::default();
+        for s in &list {
+            let b = best.entry(s.game.as_str()).or_insert(0.0);
+            *b = b.max(s.avg_fps);
+        }
+        egui::Grid::new("game-sessions-grid").striped(true).num_columns(8).spacing([14.0, 4.0]).show(ui, |ui| {
+            for h in ["Started", "Game", "Played", "Avg FPS", "1 % low", "0.1 % low", "Hitches > 50 ms", "Max CPU / GPU °C"] {
+                ui.label(RichText::new(h).strong());
+            }
+            ui.end_row();
+            for s in list.iter().rev() {
+                ui.label(&s.start);
+                ui.label(s.game.trim_end_matches(".exe"));
+                let m = (s.secs / 60.0).round() as u64;
+                ui.label(if m >= 60 { format!("{} h {:02} min", m / 60, m % 60) } else { format!("{m} min") });
+                let b = best.get(s.game.as_str()).copied().unwrap_or(s.avg_fps);
+                let r = ui.label(RichText::new(format!("{:.0}", s.avg_fps)).strong());
+                if b > s.avg_fps * 1.005 {
+                    r.on_hover_text(format!("{:.0} % below this game's best ({:.0})", (1.0 - s.avg_fps / b) * 100.0, b));
+                }
+                ui.label(format!("{:.0}", s.low1_fps));
+                ui.label(format!("{:.0}", s.low01_fps));
+                ui.label(s.hitches.to_string());
+                let t = |v: Option<f64>| v.map_or("–".to_string(), |v| format!("{v:.0}"));
+                ui.label(format!("{} / {}", t(s.max_cpu_temp), t(s.max_gpu_temp)));
+                ui.end_row();
+            }
+        });
+        if ui.small_button("Clear the list").clicked() {
+            crate::fps_log::clear();
+        }
+    });
+}
+

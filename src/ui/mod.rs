@@ -155,6 +155,7 @@ impl App {
                 move || tray_tip(&sensors.lock().unwrap().snapshot)
             },
         );
+        crate::fps_log::set_recording(app.settings.record_sessions);
         crate::overlay::start(app.sensors.clone());
         // A task left by a copy of PC Info in another folder now points here.
         std::thread::spawn(crate::autostart::sync);
@@ -269,6 +270,16 @@ impl App {
             }
             if let Some(e) = crate::overlay::error() {
                 ui.label(RichText::new(e).small().weak());
+            }
+            let mut rec = self.settings.record_sessions;
+            if ui
+                .checkbox(&mut rec, "Record game sessions")
+                .on_hover_text("Saves average FPS, 1 % low and temperatures of every game you play for a minute or more, also with the overlay hidden. The list is in Benchmarks › Game sessions.")
+                .changed()
+            {
+                self.settings.record_sessions = rec;
+                crate::fps_log::set_recording(rec);
+                settings_write(&self.settings);
             }
             let mut hk = self.settings.overlay_hotkey.clone();
             ui.horizontal(|ui| {
@@ -643,6 +654,9 @@ pub struct Settings {
     /// How often the overlay refreshes (ms), one of `OVERLAY_REFRESH`.
     #[serde(default = "default_refresh")]
     pub overlay_refresh_ms: u32,
+    /// Record game sessions (FPS history) while the overlay is hidden too.
+    #[serde(default)]
+    pub record_sessions: bool,
 }
 
 /// Overlay refresh intervals to choose from (ms).
@@ -662,7 +676,7 @@ fn yes() -> bool {
 
 impl Default for Settings {
     fn default() -> Settings {
-        Settings { close_to_tray: true, start_as_admin: true, overlay_hotkey: default_hotkey(), overlay_refresh_ms: default_refresh() }
+        Settings { close_to_tray: true, start_as_admin: true, overlay_hotkey: default_hotkey(), overlay_refresh_ms: default_refresh(), record_sessions: false }
     }
 }
 
