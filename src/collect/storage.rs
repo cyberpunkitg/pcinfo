@@ -175,6 +175,17 @@ fn drive_section(
         match res {
             Ok(h) => {
                 nvme_rows(&mut health, &h);
+                let key = w::s(pd, "SerialNumber").map(|v| v.trim().trim_end_matches('.').to_string()).filter(|v| !v.is_empty()).unwrap_or_else(|| name.clone());
+                let hist = super::wear::record(
+                    &key,
+                    super::wear::Point {
+                        day: chrono::Local::now().format("%Y-%m-%d").to_string(),
+                        used: h.percentage_used,
+                        written: h.data_units_written.min(u64::MAX as u128) as u64,
+                        poh: h.power_on_hours.min(u64::MAX as u128) as u64,
+                    },
+                );
+                super::wear::rows(&mut health, &hist);
                 have_health = true;
             }
             Err(e) => {

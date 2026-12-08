@@ -21,6 +21,7 @@ pub mod pcie;
 pub mod stability;
 pub mod storage;
 pub mod usb;
+pub mod wear;
 pub mod wmi_util;
 
 use crate::model::Section;
