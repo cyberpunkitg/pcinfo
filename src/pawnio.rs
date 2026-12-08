@@ -25,6 +25,7 @@ static RYZEN_SMU: &[u8] = include_bytes!("../assets/pawnio/RyzenSMU.bin");
 static INTEL_MSR: &[u8] = include_bytes!("../assets/pawnio/IntelMSR.bin");
 static INTEL_MCHBAR: &[u8] = include_bytes!("../assets/pawnio/IntelMCHBAR.bin");
 static SMBUS_PIIX4: &[u8] = include_bytes!("../assets/pawnio/SmbusPIIX4.bin");
+static LPC_IO: &[u8] = include_bytes!("../assets/pawnio/LpcIO.bin");
 
 type OpenFn = unsafe extern "system" fn(*mut HANDLE) -> i32;
 type LoadFn = unsafe extern "system" fn(HANDLE, *const u8, usize) -> i32;
@@ -397,6 +398,172 @@ pub fn with_smbus<T>(f: impl FnOnce(&Smbus) -> T) -> Result<T, String> {
     let g = smbus().lock().unwrap_or_else(|e| e.into_inner());
     match &*g {
         Ok(s) => Ok(f(s)),
+        Err(e) => Err(e.clone()),
+    }
+}
+
+/// The motherboard's Super I/O chip through PawnIO's LpcIO module (Nuvoton NCT67xx only).
+///
+/// Writes made, all of them selection, never a setting: the Nuvoton config-mode key
+/// (0x87 0x87) and exit (0xAA) on the index port, the logical-device select register
+/// (inside the module's BAR search), and in the hardware monitor the index port and the
+/// bank-select register 0x4E before each read. Holds "Global\Access_ISABUS.HTP.Method",
+/// the mutex monitoring tools share for these ports; skips a read when another program
+/// holds it.
+pub struct Lpc {
+    ex: Executor,
+    mutex: HANDLE,
+    /// The hardware monitor's base port (address port = base + 5, data = base + 6).
+    pub hwm: u16,
+    /// Chip ID (registers 0x20, 0x21) and the index port it answered on.
+    pub chip: u16,
+    pub port: u16,
+    /// Hardware-monitor logical device: CR30 (bit 0 = active) and CR28 (bit 4 = I/O space lock).
+    pub cfg: (u8, u8),
+}
+
+unsafe impl Send for Lpc {}
+
+impl Drop for Lpc {
+    fn drop(&mut self) {
+        unsafe {
+            let _ = CloseHandle(self.mutex);
+        }
+    }
+}
+
+/// Nuvoton chip ID high bytes whose hardware monitor has the NCT6779 layout
+/// (NCT6779D, 6791D, 6792D, 6793D, 6795D, 6796D, 6797D/6798D, 6799D).
+fn nuvoton_6779_family(chip: u16) -> bool {
+    matches!(chip >> 8, 0xC5 | 0xC8 | 0xC9 | 0xD1 | 0xD3 | 0xD4 | 0xD8)
+}
+
+impl Lpc {
+    fn lock(&self) -> Result<(), String> {
+        let w = unsafe { WaitForSingleObject(self.mutex, 200) };
+        if w == WAIT_OBJECT_0 || w == WAIT_ABANDONED { Ok(()) } else { Err("another program is using the Super I/O ports".into()) }
+    }
+
+    fn unlock(&self) {
+        unsafe {
+            let _ = ReleaseMutex(self.mutex);
+        }
+    }
+
+    /// CR28 bit 4 of the hardware-monitor device: its I/O ports are locked and read as 0xFF.
+    pub fn locked_by_bios(&self) -> bool {
+        self.cfg.1 & 0x10 != 0
+    }
+
+    fn outb(&self, port: u16, v: u8) -> Result<(), String> {
+        self.ex.call(b"ioctl_pio_outb\0", &[port as u64, v as u64], &mut []).map(|_| ())
+    }
+
+    fn inb(&self, port: u16) -> Result<u8, String> {
+        self.ex.call1(b"ioctl_pio_inb\0", &[port as u64]).map(|v| v as u8)
+    }
+
+    fn sio_inb(&self, reg: u8) -> Result<u8, String> {
+        self.ex.call1(b"ioctl_superio_inb\0", &[reg as u64]).map(|v| v as u8)
+    }
+
+    fn open() -> Result<Lpc, String> {
+        let ex = Executor::open(LPC_IO, "Super I/O")?;
+        let mutex = unsafe { CreateMutexW(None, false, &HSTRING::from(r"Global\Access_ISABUS.HTP.Method")) }.map_err(|e| e.to_string())?;
+        let mut lpc = Lpc { ex, mutex, hwm: 0, chip: 0, port: 0, cfg: (0, 0) };
+        lpc.lock()?;
+        let found = lpc.find();
+        lpc.unlock();
+        let (chip, port, hwm, cfg) = found?;
+        lpc.cfg = cfg;
+        lpc.chip = chip;
+        lpc.port = port;
+        lpc.hwm = hwm;
+        Ok(lpc)
+    }
+
+    /// Looks at both index ports for a Nuvoton chip; returns (chip ID, index port, HWM base).
+    fn find(&self) -> Result<(u16, u16, u16, (u8, u8)), String> {
+        let mut seen = Vec::new();
+        for (slot, port) in [(0u64, 0x2Eu16), (1, 0x4E)] {
+            self.ex.call(b"ioctl_select_slot\0", &[slot], &mut [])?;
+            self.outb(port, 0x87)?;
+            self.outb(port, 0x87)?;
+            let id = self.sio_inb(0x20).and_then(|hi| Ok(((hi as u16) << 8) | self.sio_inb(0x21)? as u16));
+            let r = match id {
+                Ok(id) if nuvoton_6779_family(id) => (|| {
+                    // Logical device 0x0B: the hardware monitor; its base at 0x60/0x61.
+                    self.ex.call(b"ioctl_find_bars\0", &[], &mut [])?;
+                    self.ex.call(b"ioctl_superio_outb\0", &[0x07, 0x0B], &mut [])?;
+                    let base = ((self.sio_inb(0x60)? as u16) << 8) | self.sio_inb(0x61)? as u16;
+                    if base == 0 || base == 0xFFFF {
+                        return Err("its hardware monitor is turned off".to_string());
+                    }
+                    let cfg = (self.sio_inb(0x30)?, self.sio_inb(0x28)?);
+                    if cfg.0 & 1 == 0 {
+                        return Err("its hardware monitor is turned off".to_string());
+                    }
+                    Ok((id, port, base & 0xFFF8, cfg))
+                })(),
+                Ok(id) => {
+                    if id != 0 && id != 0xFFFF {
+                        seen.push(format!("0x{id:04X} at 0x{port:02X}"));
+                    }
+                    Err(String::new())
+                }
+                Err(e) => Err(e),
+            };
+            let _ = self.outb(port, 0xAA);
+            match r {
+                Ok(v) => return Ok(v),
+                Err(e) if !e.is_empty() => return Err(format!("Nuvoton chip at 0x{port:02X}: {e}")),
+                Err(_) => {}
+            }
+        }
+        Err(if seen.is_empty() { "no Nuvoton Super I/O chip found".into() } else { format!("Super I/O chip not supported: {}", seen.join(", ")) })
+    }
+
+    /// Reads hardware-monitor registers (bank << 8 | index), all under one hold of the mutex.
+    pub fn read(&self, regs: &[u16]) -> Result<Vec<u8>, String> {
+        if self.locked_by_bios() {
+            return Err("the BIOS locked the hardware monitor's ports (CR28 bit 4): every read gives 0xFF".into());
+        }
+        self.lock()?;
+        let (addr, data) = (self.hwm + 5, self.hwm + 6);
+        let mut bank = None;
+        let r = (|| {
+            let mut out = Vec::with_capacity(regs.len());
+            for &reg in regs {
+                let b = (reg >> 8) as u8;
+                if bank != Some(b) {
+                    self.outb(addr, 0x4E)?;
+                    self.outb(data, b)?;
+                    bank = Some(b);
+                }
+                self.outb(addr, reg as u8)?;
+                out.push(self.inb(data)?);
+            }
+            // Leave bank 0 selected, as the BIOS does.
+            if bank != Some(0) {
+                self.outb(addr, 0x4E)?;
+                self.outb(data, 0)?;
+            }
+            Ok(out)
+        })();
+        self.unlock();
+        r
+    }
+}
+
+pub fn lpc() -> &'static Mutex<Result<Lpc, String>> {
+    static L: OnceLock<Mutex<Result<Lpc, String>>> = OnceLock::new();
+    L.get_or_init(|| Mutex::new(Lpc::open()))
+}
+
+pub fn with_lpc<T>(f: impl FnOnce(&Lpc) -> T) -> Result<T, String> {
+    let g = lpc().lock().unwrap_or_else(|e| e.into_inner());
+    match &*g {
+        Ok(l) => Ok(f(l)),
         Err(e) => Err(e.clone()),
     }
 }

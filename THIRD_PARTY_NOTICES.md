@@ -76,7 +76,10 @@ functions (resolve, refresh, read), the MCHBAR register reads; IntelMSR's write 
 IntelMCHBAR has none. The Intel memory controller register layout (offsets and bit fields, facts only, no code) is
 the one documented in Intel's datasheets and used by memtest86+ (`system/imc/x86/intel_adl.c`). `SmbusPIIX4.bin` (embedded since 0.1.15)
 is called only for SMBus read transactions on port 0 (DDR5 SPD hub device type and temperature registers), holding the shared
-`Global\Access_SMBUS.HTP.Method` mutex; it never switches the port and never writes. The SPD5118 register layout is JEDEC's.
+`Global\Access_SMBUS.HTP.Method` mutex; it never switches the port and never writes. The SPD5118 register layout is JEDEC's. `LpcIO.bin` (embedded since 0.1.15)
+finds the motherboard's Nuvoton Super I/O chip: the only writes are selections (config-mode key and exit, logical-device
+select, the hardware monitor's index and bank-select registers), under the shared `Global\Access_ISABUS.HTP.Method` mutex.
+The NCT67xx register facts are from Nuvoton's datasheets as documented by the Linux `nct6775` driver (facts only, no code).
 
 To comply with the LGPL, the module sources are available from the repository above, and the blobs can be
 replaced by rebuilding PC Info with other files at the same paths.

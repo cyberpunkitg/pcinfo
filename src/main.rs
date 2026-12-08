@@ -491,6 +491,14 @@ fn hwtest(path: Option<&str>) {
         Ok(h) => put(o, format!("hubs {:02X?}, temperatures {:?}\n", h, sensors::spd::temps(&h))),
         Err(e) => put(o, format!("{e}\n")),
     }
+    put(o, "== superio\n");
+    match pawnio::with_lpc(|l| {
+        let regs: Vec<u16> = (0x480..=0x48F).chain(0x490..=0x49F).chain(0x4C0..=0x4CF).chain([0x27, 0x73, 0x75, 0x77, 0x79, 0x7B]).collect();
+        (l.chip, l.port, l.hwm, l.cfg, l.read(&regs).map(|v| regs.iter().zip(v).map(|(r, v)| format!("{r:03X}={v:02X}")).collect::<Vec<_>>().join(" ")))
+    }) {
+        Ok((chip, port, hwm, cfg, r)) => put(o, format!("chip 0x{chip:04X} at 0x{port:02X}, HWM base 0x{hwm:X}, CR30/CR28 {cfg:02X?}\n{r:?}\n")),
+        Err(e) => put(o, format!("{e}\n")),
+    }
     put(o, "== battery\n");
     put(o, format!("{:?}\n", collect::battery::all()));
     put(o, "== amd adlx\n");
