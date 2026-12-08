@@ -14,6 +14,7 @@ pub mod ping;
 pub mod smu;
 pub mod spd;
 pub mod superio;
+pub mod wifi;
 mod sources;
 
 pub(crate) use nvidia::NvidiaSource;
@@ -39,6 +40,8 @@ pub enum Unit {
     Ampere,
     Microsecond,
     Millisecond,
+    Dbm,
+    Mbps,
 }
 
 impl Unit {
@@ -56,6 +59,8 @@ impl Unit {
             Unit::Ampere => "A",
             Unit::Microsecond => "µs",
             Unit::Millisecond => "ms",
+            Unit::Dbm => "dBm",
+            Unit::Mbps => "Mbit/s",
         }
     }
 
@@ -73,6 +78,8 @@ impl Unit {
             Unit::Ampere => format!("{v:.1} A"),
             Unit::Microsecond => format!("{v:.0} µs"),
             Unit::Millisecond => format!("{v:.1} ms"),
+            Unit::Dbm => format!("{v:.0} dBm"),
+            Unit::Mbps => format!("{v:.0} Mbit/s"),
         }
     }
 }

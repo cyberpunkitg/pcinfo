@@ -6,12 +6,43 @@ use crate::model::{Level, Section, Table};
 
 pub fn collect() -> Vec<Section> {
     let mut out = network();
+    out.extend(wifi());
     out.extend(audio());
     out
 }
 
 // ---------------------------------------------------------------------------------------------
 // Network
+
+/// The Wi-Fi connection now: standard, band, channel, signal and link rates.
+fn wifi() -> Option<Section> {
+    use crate::sensors::wifi;
+    let links = wifi::links();
+    if links.is_empty() {
+        return None;
+    }
+    let mut s = Section::new("Wi-Fi connection");
+    for l in links {
+        let mut c = Section::new(l.adapter.clone());
+        c.kv("Standard", l.standard);
+        if let Some(ch) = l.channel {
+            c.kv("Channel", format!("{ch} ({})", wifi::band(ch, l.standard)));
+        }
+        c.kv("Signal quality", format!("{} %", l.quality));
+        if let Some(d) = l.rssi {
+            let lvl = if d < -70 { Level::Warn } else { Level::Normal };
+            c.kv_level(
+                "Signal strength",
+                format!("{d} dBm ({})", wifi::rssi_text(d)),
+                lvl,
+                Some("Above -60 dBm is good for games; below -70 dBm the link slows down and retries packets, which shows up as ping spikes. A cable, the 5 / 6 GHz band or the router closer helps.".into()),
+            );
+        }
+        c.kv("Link rate", format!("{:.0} Mbit/s receive, {:.0} Mbit/s send", l.rx_mbps, l.tx_mbps));
+        s.child(c);
+    }
+    Some(s)
+}
 
 fn bps(v: u64) -> String {
     match v {

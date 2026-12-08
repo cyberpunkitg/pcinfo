@@ -27,6 +27,8 @@ pub fn unit_color(u: Unit) -> Color32 {
         Unit::Bytes | Unit::BytesPerSec => Color32::from_rgb(100, 88, 210),
         Unit::Microsecond => Color32::from_rgb(200, 80, 70),
         Unit::Millisecond => Color32::from_rgb(60, 160, 200),
+        Unit::Dbm => Color32::from_rgb(120, 190, 90),
+        Unit::Mbps => Color32::from_rgb(90, 150, 220),
     }
 }
 

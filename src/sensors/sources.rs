@@ -25,6 +25,10 @@ pub fn create() -> (Vec<Box<dyn Source>>, Vec<String>) {
     sources.push(Box::new(Background::spawn("sensors-superio", || crate::sensors::superio::SuperIoSource::new().map(|s| Box::new(s) as Box<dyn Source>))));
     // DDR5 module temperatures from the SPD hubs (AMD chipset SMBus, PawnIO, administrator).
     sources.push(Box::new(Background::spawn("sensors-spd", || crate::sensors::spd::SpdSource::new().map(|s| Box::new(s) as Box<dyn Source>))));
+    // Wi-Fi signal and link rates (nothing without a connected Wi-Fi adapter).
+    if !crate::sensors::wifi::links().is_empty() {
+        sources.push(Box::new(Background::spawn("sensors-wifi", || Some(Box::new(crate::sensors::wifi::WifiSource) as Box<dyn Source>))));
+    }
     // Ping to the router (and the internet when turned on), on its own thread: a lost
     // packet waits up to a second.
     sources.push(Box::new(Background::spawn("sensors-ping", || Some(Box::new(crate::sensors::ping::PingSource::new()) as Box<dyn Source>))));
