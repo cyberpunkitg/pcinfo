@@ -21,6 +21,10 @@ pub fn create() -> (Vec<Box<dyn Source>>, Vec<String>) {
     // set up), and a disk can be slow to answer while it wakes up.
     sources.push(Box::new(Background::spawn("sensors-net", || CountersSource::new(true).map(|c| Box::new(c) as Box<dyn Source>))));
     sources.push(Box::new(Background::spawn("sensors-disk", || Some(Box::new(DriveTempSource::new()) as Box<dyn Source>))));
+    // Laptop batteries (none on a desktop: the thread ends at once).
+    sources.push(Box::new(Background::spawn("sensors-battery", || {
+        (!crate::collect::battery::all().is_empty()).then(|| Box::new(crate::collect::battery::BatterySource) as Box<dyn Source>)
+    })));
     // GPU temperatures, power, clocks: each GPU's provider (AMD ADLX, NVIDIA NVML, ...).
     crate::crash::step("sensors: GPU providers");
     for p in crate::providers::gpu::all() {

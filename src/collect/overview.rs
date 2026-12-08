@@ -18,6 +18,7 @@ pub fn collect() -> Vec<Section> {
     if let Some(st) = storage {
         out.push(drives(&st));
     }
+    out.extend(super::battery::section());
     out
 }
 

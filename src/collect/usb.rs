@@ -98,7 +98,7 @@ pub fn ids(enumerator: &str) -> Vec<String> {
 }
 
 /// Device interface paths of a class, with the instance ID each belongs to.
-fn interfaces(class: &GUID) -> Vec<(String, String)> {
+pub(super) fn interfaces(class: &GUID) -> Vec<(String, String)> {
     let mut len = 0u32;
     let mut out = Vec::new();
     unsafe {

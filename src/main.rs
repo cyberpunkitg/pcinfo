@@ -440,6 +440,10 @@ fn hwtest(path: Option<&str>) {
     put(o, hw::describe());
     put(o, "== bar\n");
     put(o, bartest());
+    put(o, "== battery
+");
+    put(o, format!("{:?}
+", collect::battery::all()));
     put(o, "== amd adlx\n");
     adlxtest(o);
     put(o, "== nvidia nvapi\n");
