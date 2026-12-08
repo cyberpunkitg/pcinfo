@@ -126,7 +126,7 @@ fn network() -> Vec<Section> {
                     "Network name, standard, access point",
                     "Hidden by Windows",
                     Level::Normal,
-                    Some("Windows 11 shows Wi-Fi network details to desktop apps only with location access: Settings › Privacy & security › Location › \"Let desktop apps access your location\".".into()),
+                    Some("Windows 11 gives the Wi-Fi network name and details only to apps with location access. PC Info does not ask for it (that would pop up a location prompt). To see them, turn on Settings › Privacy & security › Location › \"Location services\" and \"Let desktop apps access your location\", then press Refresh.".into()),
                 );
             } else {
                 s.kv("Link rate", format!("{} Mbit/s receive, {} Mbit/s send", wf.rx_kbps / 1000, wf.tx_kbps / 1000));
@@ -268,11 +268,22 @@ mod wlan {
         }
     }
 
+    /// Whether Windows lets desktop apps use location: Settings › Privacy & security ›
+    /// Location, both "Location services" and "Let desktop apps access your location".
+    fn location_allowed() -> bool {
+        use windows::Win32::System::Registry::HKEY_CURRENT_USER;
+        let base = r"Software\Microsoft\Windows\CurrentVersion\CapabilityAccessManager\ConsentStore\location";
+        let allow = |k: &str| crate::win::reg_string_in(HKEY_CURRENT_USER, k, "Value").is_some_and(|v| v == "Allow");
+        allow(base) && allow(&format!(r"{base}\NonPackaged"))
+    }
+
     /// Connected Wi-Fi interfaces. Since Windows 11 24H2 the connection details (SSID, access
     /// point, standard, rates) need location access for desktop apps; without it only the
-    /// channel and signal strength are given and `hidden` is set.
+    /// channel and signal strength are given and `hidden` is set. While location is off the
+    /// details are not even asked for: asking makes Windows pop up a location prompt.
     pub fn connections() -> Vec<Wifi> {
         let mut out = Vec::new();
+        let ask_details = location_allowed();
         unsafe {
             let mut ver = 0u32;
             let mut h = HANDLE::default();
@@ -304,7 +315,7 @@ mod wlan {
                     };
                     let mut size = 0u32;
                     let mut data: *mut core::ffi::c_void = std::ptr::null_mut();
-                    if WlanQueryInterface(h, &guid, wlan_intf_opcode_current_connection, None, &mut size, &mut data, None) == 0 && !data.is_null() {
+                    if ask_details && WlanQueryInterface(h, &guid, wlan_intf_opcode_current_connection, None, &mut size, &mut data, None) == 0 && !data.is_null() {
                         let ca = &*(data as *const WLAN_CONNECTION_ATTRIBUTES);
                         let aa = &ca.wlanAssociationAttributes;
                         let ssid_len = (aa.dot11Ssid.uSSIDLength as usize).min(32);

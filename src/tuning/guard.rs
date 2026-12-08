@@ -1,7 +1,9 @@
 //! Crash protection and conflict warnings.
 //!
 //! While a preset is applied but not confirmed, any of these sends the GPU back to stock:
-//! - Windows started after the preset was applied (crash, freeze, power loss or a restart);
+//! - Windows started after the preset was applied without a normal shutdown in between
+//!   (crash, freeze or power loss; a shutdown or restart from Windows itself is logged and
+//!   keeps the preset waiting for confirmation);
 //! - a GPU driver timeout, blue screen or unexpected restart logged since then (black-screen
 //!   reports are not counted: Windows files them on monitor wake-ups too);
 //! - the driver itself dropped the settings (it goes to stock after a driver timeout): then
@@ -29,11 +31,13 @@ enum Decision {
     Forget,
 }
 
-/// What to do about `state`. `trouble` lists incidents since a time, `at_factory` reads the
-/// driver; both are only called when needed.
+/// What to do about `state`. `clean_shutdown` says whether Windows logged a normal shutdown
+/// between two times, `trouble` lists incidents since a time, `at_factory` reads the driver;
+/// each is only called when needed.
 fn decide(
     state: &State,
     boot: DateTime<Utc>,
+    clean_shutdown: impl FnOnce(DateTime<Utc>, DateTime<Utc>) -> bool,
     trouble: impl FnOnce(DateTime<Utc>) -> Vec<(DateTime<Utc>, String)>,
     at_factory: impl FnOnce() -> Option<bool>,
 ) -> Decision {
@@ -42,9 +46,11 @@ fn decide(
     }
     let Some(applied) = state.applied().map(|t| t.with_timezone(&Utc)) else { return Decision::Keep };
     let fmt = |t: DateTime<Utc>| t.with_timezone(&Local).format("%Y-%m-%d %H:%M").to_string();
-    if boot > applied + Duration::seconds(30) {
+    // A crash or freeze leaves no shutdown event; an unexpected restart is also caught by
+    // `trouble` below (Kernel-Power 41, EventLog 6008).
+    if boot > applied + Duration::seconds(30) && !clean_shutdown(applied, boot) {
         return Decision::Reset(format!(
-            "Windows started at {} after preset \"{}\" was applied at {} and before it was confirmed (a crash, freeze or restart)",
+            "Windows started at {} after preset \"{}\" was applied at {} and before it was confirmed, without a normal shutdown in between (a crash, freeze or power loss)",
             fmt(boot),
             state.preset,
             fmt(applied)
@@ -66,7 +72,7 @@ pub fn check() -> Option<String> {
         return None;
     }
     let tuner = tuner_for(&state)?;
-    let decision = decide(&state, crate::win::boot_time(), crate::collect::stability::trouble_since, || {
+    let decision = decide(&state, crate::win::boot_time(), crate::collect::stability::clean_shutdown_between, crate::collect::stability::trouble_since, || {
         tuner.caps().ok().and_then(|c| c.at_factory)
     });
     match decision {
@@ -155,17 +161,25 @@ mod tests {
         let now = Utc::now();
         let boot = now - Duration::hours(2);
         let none = |_| Vec::new();
+        let crashed = |_, _| false;
+        let shut_down = |_, _| true;
         let applied = now - Duration::minutes(10);
         // Confirmed: never touched, and the driver is not even asked.
-        assert_eq!(decide(&state(applied, true), now, |_| panic!(), || panic!()), Decision::Keep);
-        // Applied before the current boot: reset.
-        assert!(matches!(decide(&state(boot - Duration::minutes(5), false), boot, none, || Some(false)), Decision::Reset(_)));
+        assert_eq!(decide(&state(applied, true), now, |_, _| panic!(), |_| panic!(), || panic!()), Decision::Keep);
+        // Applied before the current boot, no normal shutdown logged: reset.
+        let before = state(boot - Duration::minutes(5), false);
+        assert!(matches!(decide(&before, boot, crashed, none, || Some(false)), Decision::Reset(_)));
+        // Applied before the current boot, Windows shut down normally: keep waiting.
+        assert_eq!(decide(&before, boot, shut_down, none, || Some(false)), Decision::Keep);
+        // ... unless an unexpected restart is logged too.
+        let restart = |t: DateTime<Utc>| vec![(t + Duration::minutes(1), "Unexpected restart".to_string())];
+        assert!(matches!(decide(&before, boot, shut_down, restart, || Some(false)), Decision::Reset(r) if r.starts_with("Unexpected restart")));
         // A driver timeout since applying: reset.
         let tdr = |t: DateTime<Utc>| vec![(t + Duration::minutes(3), "GPU driver timeout".to_string())];
-        assert!(matches!(decide(&state(applied, false), boot, tdr, || Some(false)), Decision::Reset(r) if r.starts_with("GPU driver timeout")));
+        assert!(matches!(decide(&state(applied, false), boot, crashed, tdr, || Some(false)), Decision::Reset(r) if r.starts_with("GPU driver timeout")));
         // The driver went to stock by itself: forget.
-        assert_eq!(decide(&state(applied, false), boot, none, || Some(true)), Decision::Forget);
+        assert_eq!(decide(&state(applied, false), boot, crashed, none, || Some(true)), Decision::Forget);
         // Still running fine: keep waiting for the user.
-        assert_eq!(decide(&state(applied, false), boot, none, || Some(false)), Decision::Keep);
+        assert_eq!(decide(&state(applied, false), boot, crashed, none, || Some(false)), Decision::Keep);
     }
 }

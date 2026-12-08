@@ -267,7 +267,7 @@ fn xpath_time(t: DateTime<Utc>) -> String {
 /// the tuning guard: (time, what happened), oldest first.
 pub fn trouble_since(t: DateTime<Utc>) -> Vec<(DateTime<Utc>, String)> {
     let xp = format!(
-        "*[System[TimeCreated[@SystemTime>'{}'] and ((Provider[@Name='Display'] and EventID=4101)           or (Provider[@Name='Microsoft-Windows-Kernel-Power'] and EventID=41)           or (Provider[@Name='BugCheck'] and EventID=1001))]]",
+        "*[System[TimeCreated[@SystemTime>'{}'] and ((Provider[@Name='Display'] and EventID=4101)           or (Provider[@Name='Microsoft-Windows-Kernel-Power'] and EventID=41)           or (Provider[@Name='EventLog'] and EventID=6008)           or (Provider[@Name='BugCheck'] and EventID=1001))]]",
         xpath_time(t)
     );
     let mut out: Vec<(DateTime<Utc>, String)> = evtlog::query("System", &xp, false, 50)
@@ -287,6 +287,18 @@ pub fn trouble_since(t: DateTime<Utc>) -> Vec<(DateTime<Utc>, String)> {
     }
     out.sort_by_key(|x| x.0);
     out
+}
+
+/// Whether Windows logged a normal shutdown or restart between `from` and `to` (Kernel-General
+/// 13 "The operating system is shutting down", or EventLog 6006 "The Event log service was
+/// stopped"). A crash, freeze or power loss logs neither.
+pub fn clean_shutdown_between(from: DateTime<Utc>, to: DateTime<Utc>) -> bool {
+    let xp = format!(
+        "*[System[TimeCreated[@SystemTime>'{}' and @SystemTime<'{}'] and ((Provider[@Name='Microsoft-Windows-Kernel-General'] and EventID=13) or (Provider[@Name='EventLog'] and EventID=6006))]]",
+        xpath_time(from),
+        xpath_time(to)
+    );
+    !evtlog::query("System", &xp, false, 1).is_empty()
 }
 
 /// The newest System log event before `t`: the last sign of life before a crash.
