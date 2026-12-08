@@ -58,9 +58,18 @@ impl Knob {
         }
     }
 
+    /// The hint for this GPU: on NVIDIA the max clock is a cap that makes an undervolt.
+    pub fn hint_for(self, nvidia: bool) -> String {
+        let mut h = self.hint().to_string();
+        if nvidia && self == Knob::MaxClock {
+            h += " On NVIDIA it is a cap: with a core clock offset it makes an undervolt (the capped clock is reached at a lower voltage).";
+        }
+        h
+    }
+
     pub fn hint(self) -> &'static str {
         match self {
-            Knob::MaxClock => "The highest clock the GPU may boost to. Higher is faster only if the chip stays stable; combined with an undervolt it is the usual cause of crashes. On NVIDIA it is a cap: with a core clock offset it makes an undervolt (the capped clock is reached at a lower voltage).",
+            Knob::MaxClock => "The highest clock the GPU may boost to. Higher is faster only if the chip stays stable; combined with an undervolt it is the usual cause of crashes.",
             Knob::MinClock => "The lowest clock the GPU drops to under load.",
             Knob::Voltage => "Offset from the GPU's stock voltage. Negative = undervolt: less heat and power, often higher clocks within the power limit. Too low crashes games or resets the driver.",
             Knob::PowerLimit => "How much power the card may draw, relative to stock. Higher lets it hold higher clocks under load (more heat and fan noise); lower saves power.",
@@ -153,6 +162,8 @@ pub struct Caps {
     pub old_gfx_interface: bool,
     /// Why some knobs are missing, in the driver's words.
     pub note: Option<String>,
+    /// Tuned through NVIDIA's driver (some knobs mean something else there).
+    pub nvidia: bool,
 }
 
 pub fn timing_name(v: i32) -> &'static str {
@@ -238,6 +249,7 @@ impl Caps {
             state: crate::tuning_log::describe(kv),
             old_gfx_interface: on("gfx", "supported") && !gfx_new,
             note: None,
+            nvidia: false,
         })
     }
 
@@ -643,6 +655,10 @@ fan|zero_rpm|1";
         assert!(c.param(Knob::Voltage).unwrap().offset);
         assert!(!c.param(Knob::VramClock).unwrap().offset);
         assert_eq!(c.timing, Some((0, vec![0, 1])));
+        // The NVIDIA sentence is only for NVIDIA.
+        assert!(!c.nvidia);
+        assert!(!Knob::MaxClock.hint_for(c.nvidia).contains("NVIDIA"));
+        assert!(Knob::MaxClock.hint_for(true).contains("On NVIDIA"));
         assert_eq!(c.fan.as_ref().unwrap().curve.len(), 5);
         let cur = c.current_settings();
         assert_eq!(cur.values.get(&Knob::Voltage), Some(&-50));

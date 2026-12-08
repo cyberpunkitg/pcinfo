@@ -424,10 +424,11 @@ impl TuningUi {
                     let stock = param.stock();
                     let mut v = p.settings.values.get(&k).copied().or(stock).unwrap_or(param.current);
                     let before = v;
-                    ui.label(k.label()).on_hover_text(k.hint());
+                    let hint = k.hint_for(caps.nvidia);
+                    ui.label(k.label()).on_hover_text(&hint);
                     ui.spacing_mut().slider_width = 300.0;
                     ui.add(egui::Slider::new(&mut v, param.min..=param.max).step_by(param.step as f64).show_value(false))
-                        .on_hover_text(k.hint());
+                        .on_hover_text(&hint);
                     let offset = param.offset;
                     ui.add(
                         egui::DragValue::new(&mut v)

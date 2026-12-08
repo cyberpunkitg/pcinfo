@@ -169,7 +169,7 @@ pub fn caps_with(gpu: &str, t: &nvml::TuneCaps, lock: Option<i32>, curve: Option
     );
     let note = (!t.why.is_empty() && (t.core.is_none() || t.mem.is_none() || t.power.is_some_and(|p| p.1 <= p.2)))
         .then(|| format!("What the NVIDIA driver allows on this GPU: {}.", t.why.join("; ")));
-    Caps { gpu: gpu.to_string(), at_factory, params, timing: None, fan, state: None, old_gfx_interface: false, note }
+    Caps { gpu: gpu.to_string(), at_factory, params, timing: None, fan, state: None, old_gfx_interface: false, note, nvidia: true }
 }
 
 /// Tuning through NVML: power limit and the core and memory clock offsets. None of it
