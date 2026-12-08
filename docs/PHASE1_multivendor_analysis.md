@@ -647,3 +647,22 @@ License Agreement: использование «только на платфор
   16 мВ; на ASUS +12V = in1×12, +5V = in4×5), температуры 0x490–0x496 (SYSTIN, CPUTIN, AUXTIN0–4, °C со знаком,
   фильтр 5–110). Проверено: 6 вентиляторов (461…3844 об/мин), Vcore 1.048 В, +12V 12.0, +5V 5.0, 3.3 В 3.328,
   SYSTIN 24 °C, CPUTIN 32 °C. Риск: Armoury Crate / AsusFanControlService ходят к чипу без общего мьютекса.
+
+## 34. Идеи пользователя 1, 2, 6, 8, 9, 10, 12 и перенос оверлея (2026-12-08)
+
+- Оверлей: режим «Move» снимает WS_EX_TRANSPARENT, WM_NCHITTEST → HTCAPTION (Windows сама тащит окно); на
+  WM_EXITSIZEMOVE позиция сохраняется как доля свободного места монитора (переживает смену разрешения). Угол и
+  размер 75–200 % в боковой панели. Перетаскивание на экране не проверялось (нет computer use) — проверит пользователь.
+- Сессии: `fps_log::tuning_now()` (ADLX/NVML состояние + подтверждённый пресет PC Info) в фоне при старте сессии;
+  таблица «By GPU tuning» — средний FPS, взвешенный по времени игры. Здесь: «Custom: -50 mV, power limit +10%».
+- `sensors/limiter.rs`: PPT/TDC/EDC ≥ 95 % лимита, CPU ≥ лимит − 2 °C, GPU TBP ≥ 97 % лимита (NVIDIA), hotspot
+  ≥ 100 °C, GPU ≥ 95 % = GPU-bound, GPU < 85 % и поток CPU ≥ 90 % = CPU-bound. В Sensors, оверлее, сессиях.
+- `collect/wear.rs`: точка в день на NVMe-диск (ssd_wear.json); ГБ/день (история ≥ 7 дней, иначе средняя за
+  включённые дни), прогноз лет до 100 % «percentage used» по ТБ на 1 % износа.
+- `collect/boot.rs`: Diagnostics-Performance (админ): событие 100 (BootTime/MainPath/PostBoot), 101–110 за 30 дней
+  по имени, Win32_StartupCommand. Здесь: 32.6 с, среднее 32.1 с; Defender, Claude, Discord.
+- `stress/cooling.rs`: (T − воздух SYSTIN) / P по второй половине прогона ≥ 4 мин и ≥ 40 Вт; последний прогон теста
+  против медианы первых трёх, +15 % = охлаждение хуже. На железе не прогонялось (5-минутный стресс без запроса).
+- `sensors/wifi.rs`: WlanQueryInterface current_connection / rssi / channel; SSID и BSSID не читаются. Здесь:
+  Realtek 8922AE, канал 100, -68 dBm, 1201/960 Мбит/с, ~10 мс на опрос.
+- `card.rs`: «Copy system card» — Markdown-таблица или текст для Discord из Overview и Display, без имени ПК.

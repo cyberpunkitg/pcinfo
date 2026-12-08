@@ -45,6 +45,19 @@ battery charge stays past a limit (each with its own limit, delay and switch).
 sessions" ticked, is saved with its play time, average FPS, 1 % and 0.1 % lows, hitches over 50 ms and the highest CPU
 and GPU temperatures, so the same game can be compared before and after a change.
 
+**Limited by** (Sensors tab, overlay, game sessions): what holds performance back now: CPU power / current limits
+(PPT, TDC, EDC) or temperature limit, GPU power limit or temperature, GPU-bound, or CPU-bound (the GPU waits for one
+busy CPU thread). Game sessions also record the GPU tuning state, and games played with more than one state are
+compared by it.
+
+**Health over time**: SSD wear per day with a forecast of when the drive reaches its rated endurance (Storage tab);
+Windows startup time, what slowed it and the startup programs (OS tab, administrator); a cooling check in the stress
+history (degrees above the case air per watt, against the first runs of the same test); Wi-Fi signal, strength,
+channel and link rates.
+
+**Copy system card** (top bar): the PC's specs as a Markdown table or Discord text, without the computer name or
+serial numbers. The overlay can be dragged anywhere ("Move"), or put in a corner, at 75-200 % size.
+
 **Resizable BAR**: the Motherboard & BIOS tab checks it three ways: the size of the window the BIOS gave the card (any GPU, any Windows: 256 MB means off, a window as large as VRAM means on, and a window placed above 4 GB means Above 4G Decoding is on), Windows' D3D12 GPU upload heaps (Windows 11 24H2+) and AMD Smart Access Memory (ADLX). NVIDIA cards also show their BAR1 size from NVML. When it is off, the tab says what to change (and whether the PC boots in Legacy/CSM mode, which rules it out). The GPU tab lists every PCI memory window of the card.
 
 **Export report** (top bar) saves every tab, the USB log, the process list and a sensor snapshot as one
