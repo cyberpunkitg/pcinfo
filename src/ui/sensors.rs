@@ -420,7 +420,7 @@ impl SensorsUi {
             });
         }
         // Network adapters that carried traffic.
-        for s in sensors.iter().filter(|s| s.id.starts_with("net.") && s.id.ends_with(".rx")) {
+        for s in sensors.iter().filter(|s| s.id.starts_with("net.") && s.id.ends_with(".rx") && s.unit == crate::sensors::Unit::BytesPerSec) {
             let inst = &s.id[4..s.id.len() - 3];
             let tx = l.v(&format!("net.{inst}.tx")).unwrap_or(0.0);
             let short: String = inst.split_whitespace().take(3).collect::<Vec<_>>().join(" ");
