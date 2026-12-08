@@ -553,3 +553,22 @@ License Agreement: использование «только на платфор
   (`nvmlDeviceSetGpuLockedClocks` есть, но текущее значение не прочитать).
 - hwtest «== nvidia» печатает `tuning:` и `tuning raw:` (только чтение). На железе не проверено: ноутбук
   (RTX 3050 / 4050 Laptop) и RTX 5070 брата пользователя. Записи на железо проверяют пользователи сами.
+
+## 29. Resizable BAR: размер окна BAR, Above 4G, BAR1 NVIDIA (2026-12-08, 0.1.14)
+
+- `src/collect/bar.rs`: окна памяти устройства из ресурсов, назначенных Windows (cfgmgr32:
+  `CM_Get_First_Log_Conf` ALLOC_LOG_CONF, затем BOOT_LOG_CONF; `CM_Get_Next_Res_Des` для ResType_Mem и
+  ResType_MemLarge; заголовок MEM_DES/MEM_LARGE_DES: base по смещению 8, end по смещению 16). Без прав
+  администратора и не будит спящую видеокарту ноутбука.
+- Вывод: самое большое окно > 256 МБ = ReBAR включён; окно не меньше VRAM (по DXGI) = вся память видна; любое
+  окно выше 4 ГБ = Above 4G Decoding включён. На этом ПК (RX 9070 XT): 16 ГБ по 0xF800000000, 256 МБ по
+  0xFC00000000 (второе окно RDNA, есть и при ReBAR), 512 КБ ниже 4 ГБ.
+- Вкладка Motherboard & BIOS: строки «(BAR window)», «Above 4G Decoding», затем D3D12 и AMD SAM, как раньше;
+  итоговая заметка: при выключенном ReBAR — что включить в BIOS, а при загрузке Legacy (CSM) — про MBR2GPT;
+  если окно полное, а D3D12 молчит — что GPU upload heaps требуют Windows 11 24H2 и свежий драйвер.
+- Вкладка GPU: «CPU access (BAR)» в разделе Memory и раздел «PCI memory windows (BARs)».
+- NVML: `nvmlDeviceGetBAR1MemoryInfo` (структура как nvmlMemory_t) → строка «BAR1 (CPU window into VRAM)» в
+  NVIDIA details (только когда GPU не спит).
+- hwtest: новая часть «== bar» (окна и вывод по каждой видеокарте).
+- Не делаем: чтение/изменение профиля ReBAR в драйвере NVIDIA (белый список игр — только через недокументированные
+  настройки DRS); запись в BIOS.

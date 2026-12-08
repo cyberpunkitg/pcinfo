@@ -1,5 +1,6 @@
 //! One-shot collectors for the information tabs. Each runs on its own thread.
 
+pub mod bar;
 pub mod board;
 pub mod cpu;
 pub mod d3d;

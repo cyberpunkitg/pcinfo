@@ -238,6 +238,24 @@ fn nvapitest(o: &mut dyn std::io::Write) {
     nvidia_states(o, &nodes, "3 s later");
 }
 
+/// Each GPU's PCI memory windows and what they say about Resizable BAR (does not wake a
+/// sleeping GPU: it reads the resources Windows assigned).
+fn bartest() -> String {
+    let mut out = String::new();
+    for g in hw::gpus() {
+        let w = g.devinst.map(collect::bar::windows).unwrap_or_default();
+        let verdict = collect::bar::verdict(&w, g.dedicated_vram).map(|v| v.text(g.dedicated_vram).0);
+        out += &format!(
+            "{}{}: {}\n  {}\n",
+            g.name.trim(),
+            if g.integrated { " (integrated)" } else { "" },
+            verdict.unwrap_or_else(|| "no memory windows".into()),
+            collect::bar::list_text(&w).join("; ")
+        );
+    }
+    out
+}
+
 fn nvtest(o: &mut dyn std::io::Write) {
     let nodes = nvidia_nodes();
     if nodes.is_empty() {
@@ -389,6 +407,8 @@ fn hwtest(path: Option<&str>) {
     );
     put(o, "== hardware\n");
     put(o, hw::describe());
+    put(o, "== bar\n");
+    put(o, bartest());
     put(o, "== amd adlx\n");
     adlxtest(o);
     put(o, "== nvidia nvapi\n");

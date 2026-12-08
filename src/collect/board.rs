@@ -166,35 +166,85 @@ fn device_guard(s: &mut Section) {
 }
 
 fn resizable_bar(s: &mut Section) {
+    const BIOS_HINT: &str = "Enable \"Above 4G Decoding\" and \"Re-Size BAR Support\" in BIOS (needs UEFI boot and CSM off).                              Gains are game-dependent, up to ~10% on Radeon.";
+    let gpus: Vec<_> = crate::hw::gpus().into_iter().filter(|g| !g.integrated).collect();
     let mut any = false;
-    for a in win::adapters().into_iter().filter(|a| !a.software) {
-        let caps = super::d3d::caps_for_luid(a.luid.LowPart, a.luid.HighPart);
+    // (any window says off, any says on)
+    let (mut bar_off, mut bar_on) = (false, false);
+    let mut d3d_off_bar_on = false;
+
+    // 1. The window the firmware gave each card: works on any GPU and Windows version.
+    for g in &gpus {
+        let Some(d) = g.devinst else { continue };
+        let w = super::bar::windows(d);
+        let Some(v) = super::bar::verdict(&w, g.dedicated_vram) else { continue };
+        any = true;
+        let (text, level) = v.text(g.dedicated_vram);
+        s.kv_level(format!("{} (BAR window)", g.name.trim()), text, level, (!v.on).then(|| BIOS_HINT.to_string()));
+        if v.on {
+            bar_on = true;
+        } else {
+            bar_off = true;
+        }
+        // A window above 4 GB can only be placed with Above 4G Decoding on.
+        if w.iter().any(|w| w.above_4g()) {
+            s.kv_level(format!("{}: Above 4G Decoding", g.name.trim()), "On (windows placed above 4 GB)", Level::Good, None);
+        } else if !v.on {
+            s.kv_level(format!("{}: Above 4G Decoding", g.name.trim()), "Probably off (all windows below 4 GB)", Level::Warn, None);
+        }
+    }
+
+    // 2. Windows itself: D3D12 GPU upload heaps (Windows 11 24H2+, recent drivers).
+    for g in &gpus {
+        let caps = super::d3d::caps_for_luid(g.luid.LowPart, g.luid.HighPart);
         if let Some(on) = caps.and_then(|c| c.resizable_bar) {
             any = true;
+            let window_on = g.devinst.and_then(|d| super::bar::verdict(&super::bar::windows(d), g.dedicated_vram)).is_some_and(|v| v.on);
+            if !on && window_on {
+                d3d_off_bar_on = true;
+            }
             s.kv_level(
-                format!("{} (Windows / D3D12)", a.name),
-                if on { "Active" } else { "Not active" },
-                if on { Level::Good } else { Level::Warn },
-                (!on).then(|| {
-                    "Enable \"Above 4G Decoding\" and \"Re-Size BAR Support\" in BIOS (needs UEFI boot and CSM off). \
-                     Gains are game-dependent, up to ~10% on Radeon."
-                        .to_string()
-                }),
+                format!("{} (Windows / D3D12)", g.name.trim()),
+                if on { "Active (GPU upload heaps)" } else { "Not active" },
+                if on {
+                    Level::Good
+                } else if window_on {
+                    Level::Normal
+                } else {
+                    Level::Warn
+                },
+                (!on && !window_on).then(|| BIOS_HINT.to_string()),
             );
         }
     }
-    // The vendor's own switch (AMD Smart Access Memory), from each GPU's provider.
+
+    // 3. The vendor's own switch (AMD Smart Access Memory), from each GPU's provider.
     for p in crate::providers::gpu::all() {
         let Some(b) = p.resizable_bar() else { continue };
         let label = format!("{} ({})", p.gpu().name.trim(), b.name);
         match (b.supported, b.enabled) {
             (true, true) => s.kv_level(label, "Enabled", Level::Good, None),
-            (true, false) => s.kv_level(label, "Supported, off", Level::Warn, None),
+            (true, false) => s.kv_level(label, "Supported, off", Level::Warn, Some("Turn it on in AMD Software: Performance > Tuning, or enable Re-Size BAR in BIOS.".into())),
             (false, _) => s.kv(label, "Not supported"),
         };
         any = true;
     }
+
     if !any {
         s.note("Could not determine Resizable BAR state.");
+        return;
+    }
+    if bar_off {
+        if firmware_type().starts_with("Legacy") {
+            s.note(
+                "Windows boots in Legacy BIOS (CSM) mode, and Resizable BAR needs UEFI boot.                  Converting the system disk to GPT (Microsoft's MBR2GPT tool) and turning CSM off in BIOS makes it possible.",
+            );
+        } else {
+            s.note("Resizable BAR is off. It is a BIOS setting: Above 4G Decoding and Re-Size BAR Support (CSM off).");
+        }
+    } else if bar_on && d3d_off_bar_on {
+        s.note(
+            "The BIOS gives the full window, so Resizable BAR works for the driver and games.              Windows' own GPU upload heaps need Windows 11 24H2 or later and a recent driver.",
+        );
     }
 }

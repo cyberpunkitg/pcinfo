@@ -85,6 +85,8 @@ api! {
     fan = "nvmlDeviceGetFanSpeed"(Dev, *mut u32);
     util = "nvmlDeviceGetUtilizationRates"(Dev, *mut Utilization);
     memory = "nvmlDeviceGetMemoryInfo"(Dev, *mut Memory);
+    // nvmlBAR1Memory_t has the same layout as nvmlMemory_t: total, free, used.
+    bar1 = "nvmlDeviceGetBAR1MemoryInfo"(Dev, *mut Memory);
     pcie_gen = "nvmlDeviceGetCurrPcieLinkGeneration"(Dev, *mut u32);
     pcie_width = "nvmlDeviceGetCurrPcieLinkWidth"(Dev, *mut u32);
     pcie_max_gen = "nvmlDeviceGetMaxPcieLinkGeneration"(Dev, *mut u32);
@@ -313,6 +315,14 @@ impl Nvml {
         put("CUDA cores", self.one(a.cores, d).filter(|c: &u32| *c > 0).map(|c| c.to_string()));
         put("Memory bus", self.one(a.bus_width, d).filter(|w: &u32| *w > 0).map(|w| format!("{w}-bit")));
         put("Video memory (NVML)", self.one(a.memory, d).map(|m: Memory| crate::model::fmt_bytes(m.total)));
+        put(
+            "BAR1 (CPU window into VRAM)",
+            self.one(a.bar1, d).filter(|b: &Memory| b.total > 0).map(|b: Memory| {
+                let mut t = crate::model::fmt_bytes(b.total);
+                t += if b.total > 256 << 20 { ": Resizable BAR on" } else { ": Resizable BAR off" };
+                t
+            }),
+        );
         put("Max core clock", self.clock(a.max_clock, d, CLOCK_GRAPHICS).filter(|c| *c > 0).map(|c| format!("{c} MHz")));
         put("Max memory clock", self.clock(a.max_clock, d, CLOCK_MEM).filter(|c| *c > 0).map(|c| format!("{c} MHz")));
         let limit = self.one(a.power_limit, d).map(|mw: u32| mw / 1000);

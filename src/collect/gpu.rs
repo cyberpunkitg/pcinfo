@@ -84,7 +84,23 @@ pub fn collect() -> Vec<Section> {
         if let Some(bw) = info.vram_bandwidth {
             mem.kv("Peak bandwidth", format!("{bw:.1} GB/s"));
         }
+        // The CPU's window into VRAM (Resizable BAR), from the PCI resources Windows assigned.
+        let windows = a.devinst.map(super::bar::windows).unwrap_or_default();
+        if !a.integrated
+            && let Some(v) = super::bar::verdict(&windows, a.dedicated_vram)
+        {
+            let (text, level) = v.text(a.dedicated_vram);
+            mem.kv_level("CPU access (BAR)", text, level, None);
+        }
         g.child(mem);
+        if !windows.is_empty() {
+            let mut bs = Section::new("PCI memory windows (BARs)");
+            for (i, t) in super::bar::list_text(&windows).into_iter().enumerate() {
+                bs.kv(format!("Window {}", i + 1), t);
+            }
+            bs.note("Address ranges Windows assigned to the card. The largest is the CPU's view of video memory.");
+            g.child(bs);
+        }
 
         // VBIOS
         if !info.vbios.is_empty() {

@@ -26,6 +26,8 @@ Building needs the MSVC Build Tools (the ADLX shim in `native/` is C++).
 Tabs: Overview, Sensors, CPU, GPU, Motherboard & BIOS, PCIe, Storage, Memory, Display (with DDC/CI monitor controls), GPU Tuning (AMD and NVIDIA, presets with crash protection), Stress tests, Benchmarks, Crash history, OS & Drivers, Network & Audio, Peripherals / USB (with a live connect/disconnect log), Processes (live list, details, end process). Plan, architecture and what each later feature
 can and cannot do on this hardware: [ROADMAP.md](ROADMAP.md).
 
+**Resizable BAR**: the Motherboard & BIOS tab checks it three ways: the size of the window the BIOS gave the card (any GPU, any Windows: 256 MB means off, a window as large as VRAM means on, and a window placed above 4 GB means Above 4G Decoding is on), Windows' D3D12 GPU upload heaps (Windows 11 24H2+) and AMD Smart Access Memory (ADLX). NVIDIA cards also show their BAR1 size from NVML. When it is off, the tab says what to change (and whether the PC boots in Legacy/CSM mode, which rules it out). The GPU tab lists every PCI memory window of the card.
+
 **Export report** (top bar) saves every tab, the USB log, the process list and a sensor snapshot as one
 self-contained HTML page plus a JSON file in `Documents\PC Info reports`.
 
