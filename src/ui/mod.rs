@@ -248,7 +248,7 @@ impl App {
         ui.with_layout(egui::Layout::bottom_up(egui::Align::Min), |ui| {
             ui.add_space(6.0);
             let mut on = crate::overlay::is_on();
-            let r = ui.checkbox(&mut on, "Game overlay (Ctrl+Shift+O)").on_hover_text(
+            let r = ui.checkbox(&mut on, format!("Game overlay ({})", self.settings.overlay_hotkey)).on_hover_text(
                 "A small panel over games: frame rate, 1 % low, frame time chart, GPU, CPU and RAM. Clicks pass through it. \
                  Visible over borderless and windowed games, not over exclusive fullscreen.",
             );
@@ -257,6 +257,23 @@ impl App {
             }
             if let Some(e) = crate::overlay::error() {
                 ui.label(RichText::new(e).small().weak());
+            }
+            let mut hk = self.settings.overlay_hotkey.clone();
+            ui.horizontal(|ui| {
+                ui.label(RichText::new("Hotkey").small());
+                egui::ComboBox::from_id_salt("overlay-hotkey").selected_text(hk.clone()).show_ui(ui, |ui| {
+                    for h in pcinfo_overlay::window::HOTKEYS {
+                        ui.selectable_value(&mut hk, h.to_string(), h);
+                    }
+                });
+            });
+            if hk != self.settings.overlay_hotkey {
+                self.settings.overlay_hotkey = hk;
+                crate::overlay::set_hotkey(&self.settings.overlay_hotkey);
+                settings_write(&self.settings);
+            }
+            if !crate::overlay::hotkey_ok() {
+                ui.label(RichText::new("This hotkey is taken by another program: choose another.").small().color(egui::Color32::from_rgb(240, 194, 74)));
             }
             let tray = ui
                 .checkbox(&mut self.settings.close_to_tray, "Close to tray")
@@ -482,7 +499,7 @@ fn usb_log_section() -> crate::model::Section {
 }
 
 /// `%LOCALAPPDATA%\pcinfo\settings.json`. Missing keys take the defaults below.
-#[derive(serde::Serialize, serde::Deserialize, Clone, Copy)]
+#[derive(serde::Serialize, serde::Deserialize, Clone)]
 pub struct Settings {
     /// The close button hides the window to the tray (Exit is in the tray menu).
     #[serde(default = "yes")]
@@ -491,6 +508,13 @@ pub struct Settings {
     /// need them). Declining UAC just starts without them.
     #[serde(default = "yes")]
     pub start_as_admin: bool,
+    /// The overlay's hotkey, one of `pcinfo_overlay::window::HOTKEYS`.
+    #[serde(default = "default_hotkey")]
+    pub overlay_hotkey: String,
+}
+
+fn default_hotkey() -> String {
+    pcinfo_overlay::window::HOTKEYS[0].to_string()
 }
 
 fn yes() -> bool {
@@ -499,7 +523,7 @@ fn yes() -> bool {
 
 impl Default for Settings {
     fn default() -> Settings {
-        Settings { close_to_tray: true, start_as_admin: true }
+        Settings { close_to_tray: true, start_as_admin: true, overlay_hotkey: default_hotkey() }
     }
 }
 

@@ -13,7 +13,7 @@ use std::sync::{Arc, Mutex};
 use windows::Win32::Foundation::*;
 use windows::Win32::Graphics::Gdi::*;
 use windows::Win32::System::LibraryLoader::GetModuleHandleW;
-use windows::Win32::UI::Input::KeyboardAndMouse::{MOD_CONTROL, MOD_NOREPEAT, MOD_SHIFT, RegisterHotKey};
+use windows::Win32::UI::Input::KeyboardAndMouse::{HOT_KEY_MODIFIERS, MOD_ALT, MOD_CONTROL, MOD_NOREPEAT, MOD_SHIFT, RegisterHotKey, UnregisterHotKey};
 use windows::Win32::UI::WindowsAndMessaging::*;
 use windows::core::w;
 
@@ -54,7 +54,45 @@ impl Default for Config {
 
 const WM_REDRAW: u32 = WM_APP + 1;
 const WM_SHOW: u32 = WM_APP + 2;
+const WM_HOTKEY_SET: u32 = WM_APP + 3;
 const HOTKEY_ID: i32 = 1;
+
+/// Hotkeys to choose from. Ctrl+Shift+O is AMD Software's own overlay, Alt+Z NVIDIA's,
+/// Win+Alt+R / Win+G the Xbox Game Bar: none of these are offered.
+pub const HOTKEYS: [&str; 5] = ["Ctrl+Alt+O", "Ctrl+Alt+F12", "Ctrl+Shift+F12", "Alt+Shift+O", "Ctrl+Alt+P"];
+
+/// (modifiers, virtual key) for one of [`HOTKEYS`].
+fn parse_hotkey(s: &str) -> Option<(HOT_KEY_MODIFIERS, u32)> {
+    let mut mods = MOD_NOREPEAT;
+    let mut key = None;
+    for part in s.split('+') {
+        match part {
+            "Ctrl" => mods |= MOD_CONTROL,
+            "Alt" => mods |= MOD_ALT,
+            "Shift" => mods |= MOD_SHIFT,
+            k if k.len() == 1 => key = Some(k.as_bytes()[0].to_ascii_uppercase() as u32),
+            k if k.starts_with('F') => key = k[1..].parse::<u32>().ok().filter(|n| (1..=24).contains(n)).map(|n| 0x70 + n - 1),
+            _ => return None,
+        }
+    }
+    Some((mods, key?))
+}
+
+/// Whether the current hotkey could be registered (another program may hold it).
+static HOTKEY_OK: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+static HOTKEY: Mutex<String> = Mutex::new(String::new());
+
+pub fn hotkey_ok() -> bool {
+    HOTKEY_OK.load(Ordering::Relaxed)
+}
+
+fn register(hwnd: HWND, name: &str) {
+    unsafe {
+        let _ = UnregisterHotKey(Some(hwnd), HOTKEY_ID);
+    }
+    let ok = parse_hotkey(name).is_some_and(|(m, k)| unsafe { RegisterHotKey(Some(hwnd), HOTKEY_ID, m, k) }.is_ok());
+    HOTKEY_OK.store(ok, Ordering::Relaxed);
+}
 
 struct Shared {
     data: Mutex<Data>,
@@ -73,7 +111,8 @@ pub struct Overlay {
 impl Overlay {
     /// Creates the window on its own thread and registers Ctrl+Shift+O, which calls
     /// `on_hotkey` (from the overlay thread). Returns once the window exists.
-    pub fn start(on_hotkey: impl Fn() + Send + Sync + 'static) -> Result<Overlay, String> {
+    pub fn start(hotkey: &str, on_hotkey: impl Fn() + Send + Sync + 'static) -> Result<Overlay, String> {
+        *HOTKEY.lock().unwrap() = hotkey.to_string();
         let shared = Arc::new(Shared { data: Mutex::new(Data::default()), config: Mutex::new(Config::default()), on_hotkey: Box::new(on_hotkey) });
         *SHARED.lock().unwrap() = Some(shared.clone());
         let hwnd = Arc::new(AtomicIsize::new(0));
@@ -95,11 +134,8 @@ impl Overlay {
                     }
                 };
                 h.store(wnd.0 as isize, Ordering::SeqCst);
-                let hot = RegisterHotKey(Some(wnd), HOTKEY_ID, MOD_CONTROL | MOD_SHIFT | MOD_NOREPEAT, 'O' as u32).is_ok();
+                register(wnd, &HOTKEY.lock().unwrap().clone());
                 let _ = tx.send(Ok(()));
-                if !hot {
-                    // Another program has Ctrl+Shift+O; the button in PC Info still works.
-                }
                 let mut msg = MSG::default();
                 while GetMessageW(&mut msg, None, 0, 0).as_bool() {
                     let _ = TranslateMessage(&msg);
@@ -116,6 +152,12 @@ impl Overlay {
         unsafe {
             let _ = PostMessageW(Some(h), msg, WPARAM(w), LPARAM(0));
         }
+    }
+
+    /// Changes the hotkey (one of [`HOTKEYS`]); see [`hotkey_ok`] for the result.
+    pub fn set_hotkey(&self, name: &str) {
+        *HOTKEY.lock().unwrap() = name.to_string();
+        self.post(WM_HOTKEY_SET, 0);
     }
 
     pub fn show(&self, on: bool) {
@@ -140,6 +182,10 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) 
             if let Some(s) = SHARED.lock().unwrap().clone() {
                 (s.on_hotkey)();
             }
+            LRESULT(0)
+        }
+        WM_HOTKEY_SET => {
+            register(hwnd, &HOTKEY.lock().unwrap().clone());
             LRESULT(0)
         }
         WM_SHOW => {
@@ -507,6 +553,10 @@ mod tests {
             ],
             footer: "FortniteClient-Win64-Shipping.exe · 2560×1440".into(),
         };
+        for h in HOTKEYS {
+            assert!(parse_hotkey(h).is_some(), "{h}");
+        }
+        assert_eq!(parse_hotkey("Ctrl+Alt+F12").map(|x| x.1), Some(0x7B));
         let path = std::env::var("PCINFO_OVERLAY_PNG").map(std::path::PathBuf::from).unwrap_or_else(|_| std::env::temp_dir().join("pcinfo-overlay-test.png"));
         save_png(&data, &Config::default(), &path).unwrap();
         save_png(&Data { frames: None, ..data }, &Config::default(), &path.with_extension("empty.png")).unwrap();

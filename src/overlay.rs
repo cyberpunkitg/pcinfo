@@ -1,6 +1,6 @@
 //! The game overlay's controller: which program counts as the game, its frame statistics
 //! (`pcinfo_overlay::frames`) and the sensors, handed to the overlay window
-//! (`pcinfo_overlay::window`) twice a second. Ctrl+Shift+O or the switch in the window turns
+//! (`pcinfo_overlay::window`) twice a second. The hotkey (Ctrl+Alt+O by default) or the switch in the window turns
 //! it on and off. Frame tracing runs only while the overlay is on.
 
 use pcinfo_overlay::frames::{self, Frames};
@@ -12,6 +12,17 @@ use windows::Win32::UI::WindowsAndMessaging::{GetClientRect, GetForegroundWindow
 
 static ON: AtomicBool = AtomicBool::new(false);
 static ERROR: std::sync::Mutex<Option<String>> = std::sync::Mutex::new(None);
+static HOTKEY_WANTED: std::sync::Mutex<Option<String>> = std::sync::Mutex::new(None);
+
+/// Switches the hotkey (the overlay thread applies it within 200 ms).
+pub fn set_hotkey(name: &str) {
+    *HOTKEY_WANTED.lock().unwrap_or_else(|e| e.into_inner()) = Some(name.to_string());
+}
+
+/// False when another program holds the chosen hotkey.
+pub fn hotkey_ok() -> bool {
+    pcinfo_overlay::window::hotkey_ok()
+}
 
 pub fn is_on() -> bool {
     ON.load(Ordering::Relaxed)
@@ -64,7 +75,8 @@ fn exe_name(pid: u32) -> String {
 }
 
 fn run(sensors: crate::sensors::Shared) {
-    let overlay = match Overlay::start(|| set_on(!is_on())) {
+    let mut hotkey = crate::ui::settings_read().overlay_hotkey;
+    let overlay = match Overlay::start(&hotkey, || set_on(!is_on())) {
         Ok(o) => o,
         Err(e) => return set_error(Some(e)),
     };
@@ -74,6 +86,11 @@ fn run(sensors: crate::sensors::Shared) {
     // desktop keeps it).
     let mut game: Option<(u32, (i32, i32))> = None;
     loop {
+        let wanted = HOTKEY_WANTED.lock().unwrap_or_else(|e| e.into_inner()).clone();
+        if let Some(h) = wanted.filter(|h| *h != hotkey) {
+            overlay.set_hotkey(&h);
+            hotkey = h;
+        }
         if !is_on() {
             if shown {
                 overlay.show(false);
@@ -104,7 +121,7 @@ fn run(sensors: crate::sensors::Shared) {
         let footer = match game {
             Some((pid, (w, h))) if w > 0 => format!("{} · {w}×{h}", exe_name(pid)),
             Some((pid, _)) => exe_name(pid),
-            None => "switch to a game (Ctrl+Shift+O hides this)".to_string(),
+            None => format!("switch to a game ({hotkey} hides this)"),
         };
         overlay.update(Data { frames, rows: rows(&snap), footer });
         if !shown {

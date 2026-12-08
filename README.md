@@ -101,7 +101,7 @@ Third-party components and their licenses: [THIRD_PARTY_NOTICES.md](THIRD_PARTY_
 
 ## Game overlay
 
-"Game overlay" at the bottom of the tab list (or **Ctrl+Shift+O**) shows a small panel in the top-left corner over
+"Game overlay" at the bottom of the tab list (or **Ctrl+Alt+O**, changeable: Ctrl+Shift+O is taken by AMD Software's own overlay) shows a small panel in the top-left corner over
 games: frame rate (green from 60, yellow from 30), average, 1 % low, the last frame time and a chart of recent frame
 times (hitches in red), then GPU temperature, hotspot, power, load and video memory, CPU temperature, power and load,
 and RAM. The game is the program in front that draws frames. Clicks pass through the panel and it never takes the
