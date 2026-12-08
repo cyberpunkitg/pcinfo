@@ -352,6 +352,9 @@ impl App {
                 });
             }
             Some((sections, secs)) => {
+                if tab == Tab::Overview {
+                    self.checkup(ui);
+                }
                 // The USB connect/disconnect log goes on top of the Peripherals tab.
                 let sections = if tab == Tab::Usb {
                     let mut v = vec![usb_log_section()];
@@ -381,6 +384,81 @@ impl App {
                     ui.label(RichText::new(format!("Collected in {secs:.1} s")).weak().small());
                 });
             }
+        }
+    }
+
+    /// Every warning and problem the information tabs found, in one list on the Overview,
+    /// problems first; each links to its tab.
+    fn checkup(&mut self, ui: &mut Ui) {
+        fn walk<'a>(s: &'a Section, path: &mut Vec<&'a str>, out: &mut Vec<(String, &'a crate::model::Row)>) {
+            path.push(&s.title);
+            for r in s.rows.iter().filter(|r| matches!(r.level, crate::model::Level::Warn | crate::model::Level::Bad)) {
+                out.push((path.join(" › "), r));
+            }
+            for c in &s.children {
+                walk(c, path, out);
+            }
+            path.pop();
+        }
+        let mut items: Vec<(Tab, &str, String, crate::model::Row)> = Vec::new();
+        let mut loading = 0;
+        for (tab, name) in TABS {
+            let Some(loader) = self.loader(tab) else { continue };
+            let Some((sections, _)) = loader.get() else {
+                loading += 1;
+                continue;
+            };
+            let mut found = Vec::new();
+            for s in sections.iter() {
+                walk(s, &mut Vec::new(), &mut found);
+            }
+            for (path, r) in found {
+                if !items.iter().any(|i| i.3.key == r.key && i.3.value == r.value) {
+                    items.push((tab, name, path, r.clone()));
+                }
+            }
+        }
+        items.sort_by_key(|i| i.3.level != crate::model::Level::Bad);
+        let bad = items.iter().filter(|i| i.3.level == crate::model::Level::Bad).count();
+        let title = match (items.len(), loading) {
+            (0, 0) => "Checkup: nothing to fix found".to_string(),
+            (0, _) => "Checkup: still collecting…".to_string(),
+            (n, _) => format!("Checkup: {n} thing{} to look at{}", if n == 1 { "" } else { "s" }, if bad > 0 { format!(" ({bad} problem{})", if bad == 1 { "" } else { "s" }) } else { String::new() }),
+        };
+        let color = if bad > 0 {
+            egui::Color32::from_rgb(230, 90, 80)
+        } else if items.is_empty() {
+            egui::Color32::from_rgb(110, 200, 120)
+        } else {
+            ui.visuals().warn_fg_color
+        };
+        let mut go = None;
+        egui::Frame::new().fill(ui.visuals().faint_bg_color).inner_margin(10.0).corner_radius(6.0).show(ui, |ui| {
+            ui.set_width(ui.available_width());
+            egui::CollapsingHeader::new(RichText::new(title).strong().color(color)).id_salt(("checkup", bad > 0)).default_open(bad > 0).show(ui, |ui| {
+                ui.label(RichText::new("Everything the other tabs marked yellow or red, in one place. Click a tab name to see it in context.").weak().small());
+                ui.add_space(4.0);
+                for (tab, name, path, r) in &items {
+                    let c = if r.level == crate::model::Level::Bad { egui::Color32::from_rgb(230, 90, 80) } else { ui.visuals().warn_fg_color };
+                    ui.horizontal_wrapped(|ui| {
+                        ui.colored_label(c, if r.level == crate::model::Level::Bad { "●" } else { "▲" });
+                        if ui.link(*name).on_hover_text(path).clicked() {
+                            go = Some(*tab);
+                        }
+                        ui.label(RichText::new(format!("{}:", r.key)).strong());
+                        ui.colored_label(c, &r.value);
+                    });
+                    if let Some(h) = &r.hint {
+                        ui.indent(("checkup-hint", &r.key), |ui| {
+                            ui.label(RichText::new(h).weak().small());
+                        });
+                    }
+                }
+            });
+        });
+        ui.add_space(8.0);
+        if let Some(t) = go {
+            self.tab = t;
         }
     }
 
