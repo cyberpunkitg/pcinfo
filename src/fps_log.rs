@@ -36,6 +36,20 @@ pub struct Session {
     pub hitches: u32,
     pub max_cpu_temp: Option<f64>,
     pub max_gpu_temp: Option<f64>,
+    /// The GPU tuning at the start: the PC Info preset if one is applied, and what the
+    /// driver reports ("Stock", "Custom: -50 mV, power limit +10%").
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub tuning: Option<String>,
+}
+
+/// The GPU tuning right now in a few words (asks the driver: call off the UI thread).
+pub fn tuning_now() -> Option<String> {
+    let driver = crate::tuning::tuners().ok().and_then(|l| l.first()?.caps().ok()?.state).map(|s| s.0);
+    let preset = crate::tuning::store::state().filter(|s| s.confirmed).map(|s| s.preset);
+    match (preset, driver) {
+        (Some(p), Some(d)) => Some(format!("{p} ({d})")),
+        (p, d) => p.or(d),
+    }
 }
 
 static RECORD: AtomicBool = AtomicBool::new(false);
@@ -134,6 +148,7 @@ struct Live {
     tally: Tally,
     cpu: Option<f64>,
     gpu: Option<f64>,
+    tuning: std::sync::Arc<Mutex<Option<String>>>,
 }
 
 impl Live {
@@ -149,6 +164,7 @@ impl Live {
                 hitches: self.tally.hitches,
                 max_cpu_temp: self.cpu,
                 max_gpu_temp: self.gpu,
+                tuning: self.tuning.lock().unwrap_or_else(|e| e.into_inner()).clone(),
             });
         }
     }
@@ -187,6 +203,10 @@ impl Recorder {
         {
             // Start after the presents already buffered: they belong to before the session.
             let (old, _) = frames.presents_after(pid, 0);
+            // The driver query may take a moment: not on the overlay thread.
+            let tuning = std::sync::Arc::new(Mutex::new(None));
+            let t = tuning.clone();
+            let _ = std::thread::Builder::new().name("session-tuning".into()).spawn(move || *t.lock().unwrap_or_else(|e| e.into_inner()) = tuning_now());
             self.cur = Some(Live {
                 pid,
                 game: name.to_string(),
@@ -197,6 +217,7 @@ impl Recorder {
                 tally: Tally::default(),
                 cpu: None,
                 gpu: None,
+                tuning,
             });
         }
         let Some(c) = self.cur.as_mut() else { return };
@@ -228,6 +249,13 @@ impl Recorder {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// What a session would record as the GPU tuning on this PC.
+    #[test]
+    #[ignore]
+    fn hw_tuning_now() {
+        println!("tuning: {:?}", tuning_now());
+    }
 
     #[test]
     fn tally_lows_and_pauses() {

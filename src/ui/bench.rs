@@ -406,8 +406,46 @@ fn game_sessions(ui: &mut Ui) {
             let b = best.entry(s.game.as_str()).or_insert(0.0);
             *b = b.max(s.avg_fps);
         }
-        egui::Grid::new("game-sessions-grid").striped(true).num_columns(8).spacing([14.0, 4.0]).show(ui, |ui| {
-            for h in ["Started", "Game", "Played", "Avg FPS", "1 % low", "0.1 % low", "Hitches > 50 ms", "Max CPU / GPU °C"] {
+        // Same game, different GPU tuning: the average of each, against the first.
+        let mut by: Vec<(&str, &str, f64, f64, usize)> = Vec::new();
+        for s in &list {
+            let t = s.tuning.as_deref().unwrap_or("unknown");
+            match by.iter_mut().find(|b| b.0 == s.game && b.1 == t) {
+                Some(b) => {
+                    b.2 += s.avg_fps * s.secs;
+                    b.3 += s.secs;
+                    b.4 += 1;
+                }
+                None => by.push((s.game.as_str(), t, s.avg_fps * s.secs, s.secs, 1)),
+            }
+        }
+        let games: Vec<&str> = by.iter().map(|b| b.0).fold(Vec::new(), |mut v, g| {
+            if !v.contains(&g) && by.iter().filter(|b| b.0 == g).count() > 1 {
+                v.push(g);
+            }
+            v
+        });
+        if !games.is_empty() {
+            ui.label(RichText::new("By GPU tuning (average FPS weighted by play time)").strong());
+            egui::Grid::new("game-sessions-tuning").striped(true).num_columns(4).spacing([14.0, 4.0]).show(ui, |ui| {
+                for g in games {
+                    let rows: Vec<_> = by.iter().filter(|b| b.0 == g).collect();
+                    let base = rows[0].2 / rows[0].3.max(1.0);
+                    for b in rows {
+                        let avg = b.2 / b.3.max(1.0);
+                        ui.label(g.trim_end_matches(".exe"));
+                        ui.label(b.1);
+                        ui.label(RichText::new(format!("{avg:.0} FPS")).strong());
+                        let d = (avg / base - 1.0) * 100.0;
+                        ui.label(if d.abs() < 0.05 { format!("{} session{}", b.4, if b.4 == 1 { "" } else { "s" }) } else { format!("{d:+.1} % · {} session{}", b.4, if b.4 == 1 { "" } else { "s" }) });
+                        ui.end_row();
+                    }
+                }
+            });
+            ui.add_space(6.0);
+        }
+        egui::Grid::new("game-sessions-grid").striped(true).num_columns(9).spacing([14.0, 4.0]).show(ui, |ui| {
+            for h in ["Started", "Game", "Played", "Avg FPS", "1 % low", "0.1 % low", "Hitches > 50 ms", "Max CPU / GPU °C", "GPU tuning"] {
                 ui.label(RichText::new(h).strong());
             }
             ui.end_row();
@@ -426,6 +464,7 @@ fn game_sessions(ui: &mut Ui) {
                 ui.label(s.hitches.to_string());
                 let t = |v: Option<f64>| v.map_or("–".to_string(), |v| format!("{v:.0}"));
                 ui.label(format!("{} / {}", t(s.max_cpu_temp), t(s.max_gpu_temp)));
+                ui.label(RichText::new(s.tuning.as_deref().unwrap_or("–")).weak());
                 ui.end_row();
             }
         });
