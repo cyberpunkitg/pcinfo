@@ -158,6 +158,7 @@ impl App {
         crate::overlay::start(app.sensors.clone());
         // A task left by a copy of PC Info in another folder now points here.
         std::thread::spawn(crate::autostart::sync);
+        let _ = std::thread::Builder::new().name("tuning-resume".into()).spawn(crate::tuning::resume_loop);
         crate::usb_log::start({
             let ctx = ctx.clone();
             move || ctx.request_repaint()

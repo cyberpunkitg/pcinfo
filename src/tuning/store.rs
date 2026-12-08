@@ -56,12 +56,12 @@ fn dir() -> Option<PathBuf> {
     Some(PathBuf::from(std::env::var_os("LOCALAPPDATA")?).join("pcinfo"))
 }
 
-fn read_json<T: for<'de> Deserialize<'de>>(name: &str) -> Option<T> {
+pub(crate) fn read_json<T: for<'de> Deserialize<'de>>(name: &str) -> Option<T> {
     serde_json::from_str(&std::fs::read_to_string(dir()?.join(name)).ok()?).ok()
 }
 
 /// Write through a temporary file so a crash never leaves half a file.
-fn write_json<T: Serialize>(name: &str, v: &T) -> Result<(), String> {
+pub(crate) fn write_json<T: Serialize>(name: &str, v: &T) -> Result<(), String> {
     let d = dir().ok_or("LOCALAPPDATA is not set")?;
     std::fs::create_dir_all(&d).map_err(|e| e.to_string())?;
     let tmp = d.join(format!("{name}.tmp"));

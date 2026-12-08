@@ -109,12 +109,16 @@ GPU benchmark run on the discrete GPU with the most video memory, or on the one 
 use only that GPU's sensors, and a clean run marks a tuning preset stable only if it ran on the preset's GPU. The
 GPU Tuning tab lists the tunable GPUs, discrete first, each with its own presets.
 
-**NVIDIA tuning** goes through NVML, NVIDIA's documented management library in every driver: power limit (in % of
-the default, within the card's range), core clock offset (shifts the whole clock/voltage curve; with a lower power
-limit it works like an undervolt) and memory clock offset, where the driver allows them (laptops usually lock the
-power limit). Not offered: the voltage/frequency curve editor, which only undocumented NVIDIA interfaces reach.
-NVIDIA cards start at stock after every restart, so a crash undoes a preset by itself; a stable preset marked
-"apply at startup" is applied again at logon. Not yet tried on real NVIDIA hardware (testers wanted).
+**NVIDIA tuning** goes through NVML, NVIDIA's documented management library in every driver, and covers what
+MSI Afterburner offers except its curve editor: power limit (in % of the default, within the card's range), core
+and memory clock offsets, a **max core clock** cap, and **fans**. Offset + cap is the undervolt (the capped clock is
+reached at a lower voltage); "Undervolt starting point" fills in +150 MHz and a cap 200 MHz under the top clock.
+The driver takes only a fixed fan speed, so PC Info runs the fan curve itself while it runs (also in the tray) and
+hands the fans back to automatic control when it exits or the temperature cannot be read. Where the driver refuses
+something, the tab says what it answered (with NVML's code). Not offered: the voltage/frequency curve editor and a
+voltage offset, which only undocumented NVIDIA interfaces reach. NVIDIA cards start at stock after every restart,
+so a crash undoes a preset by itself; a stable preset marked "apply at startup" is applied again at logon. Being
+tested on an RTX 3070.
 
 Diagnostics: `PCINFO_GPU_BACKEND=dx12|vulkan` picks the API of the GPU tests, `PCINFO_GPU_TRACE=<file>` logs the
 steps of opening the GPU, `PCINFO_STRESS_FAULT=<logical processor>|vram|3d` injects an error to check that a test catches it.

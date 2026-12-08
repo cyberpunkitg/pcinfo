@@ -101,7 +101,8 @@ pub fn conflicts(caps: Option<&Caps>, state: Option<&State>) -> Vec<String> {
     let procs = crate::win::process_names();
     let running = |names: &[&str]| names.iter().any(|n| procs.iter().any(|p| p == n));
     let mut out = Vec::new();
-    let tools: [(&[&str], &str); 5] = [
+    let tools: [(&[&str], &str); 6] = [
+        (&["precisionx_x64.exe", "precisionx1.exe", "precision x1.exe"], "EVGA Precision X1"),
         (&["msiafterburner.exe"], "MSI Afterburner"),
         (&["gpu tweak iii.exe", "gputweak.exe", "gputweakiii.exe"], "ASUS GPU Tweak"),
         (&["trixx.exe", "sapphiretrixx.exe"], "Sapphire TRIXX"),
@@ -148,6 +149,9 @@ pub fn run_startup() {
         }
     }
     let _ = store::sync_startup();
+    // This process ends now: a software fan curve it started hands the fans back to the
+    // driver, and the GUI (tray) starts the curve again for the applied preset.
+    crate::fan_curve::stop_all();
 }
 
 #[cfg(test)]

@@ -8,8 +8,10 @@
 use super::gpu::{DriverDisplay, GpuInfo, GpuProvider, Vrr};
 use crate::model::Section;
 use crate::sensors::Source;
-use crate::tuning::{Caps, GpuTuner, Knob, Param, Settings};
+use crate::fan_curve::{self, FanDevice};
+use crate::tuning::{Caps, FanCaps, GpuTuner, Knob, Param, Settings};
 use crate::{hw, nvapi, nvml};
+use serde::{Deserialize, Serialize};
 use std::sync::Arc;
 
 pub struct NvidiaGpu {
@@ -86,6 +88,12 @@ pub fn tune_text(t: &nvml::TuneCaps) -> String {
     if let Some((lo, hi, cur)) = t.mem {
         parts.push(format!("memory offset {lo:+}…{hi:+} MHz (now {cur:+})"));
     }
+    if let Some((lo, hi)) = t.clock_range {
+        parts.push(format!("max core clock cap {lo}–{hi} MHz"));
+    }
+    if let Some((n, lo, hi)) = t.fans {
+        parts.push(format!("{n} fan(s) {lo}–{hi} % ({})", if t.fans_manual { "manual now" } else { "automatic now" }));
+    }
     let mut s = if parts.is_empty() { "nothing adjustable (common on laptops)".to_string() } else { parts.join("; ") };
     if t.core_new_api || t.mem_new_api {
         s += " (offsets through nvmlDeviceSetClockOffsets)";
@@ -108,10 +116,29 @@ fn power_mw(p: i32, (lo, hi, def): (u32, u32, u32)) -> u32 {
 
 /// The tuning tab's view of [`nvml::TuneCaps`]: core offset, power limit in % of the
 /// default (like AMD's), memory offset.
+#[cfg(test)]
 pub fn caps_from(gpu: &str, t: &nvml::TuneCaps) -> Caps {
+    caps_with(gpu, t, None, None)
+}
+
+/// A starting fan curve inside the driver's speed range (the driver's own curve cannot be read).
+pub fn default_curve((lo, hi): (i32, i32)) -> Vec<(i32, i32)> {
+    [(30, lo), (50, 40), (65, 55), (75, 70), (85, 100)].iter().map(|&(t, s)| (t, s.clamp(lo, hi))).collect()
+}
+
+/// [`caps_from`] with PC Info's own state: the core clock limit it set (the driver cannot
+/// report it) and the fan curve it runs.
+pub fn caps_with(gpu: &str, t: &nvml::TuneCaps, lock: Option<i32>, curve: Option<Vec<(i32, i32)>>) -> Caps {
     let mut params = Vec::new();
     if let Some((lo, hi, cur)) = t.core {
         params.push(Param { knob: Knob::CoreOffset, min: lo, max: hi, step: 1, current: cur, default: Some(0), offset: true });
+    }
+    // After the offset: the two together make an undervolt.
+    if let Some((lo, hi)) = t.clock_range
+        && hi > lo
+    {
+        let current = lock.map_or(hi, |l| l.clamp(lo, hi));
+        params.push(Param { knob: Knob::MaxClock, min: lo, max: hi, step: 15, current, default: Some(hi), offset: false });
     }
     if let Some((lo, hi, def, cur)) = t.power {
         // Whole percent inside the range, in integers (1.2 × 100 − 100 is 19.99… in floats).
@@ -125,10 +152,24 @@ pub fn caps_from(gpu: &str, t: &nvml::TuneCaps) -> Caps {
     if let Some((lo, hi, cur)) = t.mem {
         params.push(Param { knob: Knob::VramOffset, min: lo, max: hi, step: 1, current: cur, default: Some(0), offset: true });
     }
-    let at_factory = Some(t.core.is_none_or(|c| c.2 == 0) && t.mem.is_none_or(|m| m.2 == 0) && t.power.is_none_or(|p| p.3 == p.2));
+    let fan = t.fans.map(|(_, lo, hi)| FanCaps {
+        speed: (lo, hi, 1),
+        temp: (20, 100, 1),
+        curve: curve.clone().unwrap_or_else(|| default_curve((lo, hi))),
+        zero_rpm: None,
+        software: true,
+    });
+    let at_factory = Some(
+        t.core.is_none_or(|c| c.2 == 0)
+            && t.mem.is_none_or(|m| m.2 == 0)
+            && t.power.is_none_or(|p| p.3 == p.2)
+            && lock.is_none()
+            && curve.is_none()
+            && !t.fans_manual,
+    );
     let note = (!t.why.is_empty() && (t.core.is_none() || t.mem.is_none() || t.power.is_some_and(|p| p.1 <= p.2)))
         .then(|| format!("What the NVIDIA driver allows on this GPU: {}.", t.why.join("; ")));
-    Caps { gpu: gpu.to_string(), at_factory, params, timing: None, fan: None, state: None, old_gfx_interface: false, note }
+    Caps { gpu: gpu.to_string(), at_factory, params, timing: None, fan, state: None, old_gfx_interface: false, note }
 }
 
 /// Tuning through NVML: power limit and the core and memory clock offsets. None of it
@@ -164,9 +205,31 @@ impl GpuTuner for NvmlTuner {
         false
     }
 
+    /// The fan curve lives in a process: the GUI starts it again for the applied preset
+    /// (after `--startup` applied it at logon and exited), and stops it when the preset is gone.
+    fn resume(&self, s: Option<&Settings>) {
+        let want = s.and_then(|s| s.fan_curve.clone());
+        let running = fan_curve::running(&self.name);
+        match want {
+            Some(c) if running.as_ref() != Some(&c) && fan_curve::error(&self.name).is_none() => {
+                let Ok((n, g)) = self.open() else { return };
+                if let Some((count, lo, hi)) = n.tune_caps(&g).fans {
+                    fan_curve::start(&self.name, Box::new(NvFan { hw: self.gpu.clone(), nv: g, count }), c, (lo, hi));
+                }
+            }
+            None if running.is_some() => {
+                fan_curve::stop(&self.name);
+            }
+            _ => {}
+        }
+    }
+
     fn caps(&self) -> Result<Caps, String> {
         let (n, g) = self.open()?;
-        let caps = caps_from(&self.name, &n.tune_caps(&g));
+        let mut caps = caps_with(&self.name, &n.tune_caps(&g), lock_get(&self.name), fan_curve::running(&self.name));
+        if let Some(e) = fan_curve::error(&self.name) {
+            caps.note = Some(format!("{}Fan curve stopped: {e}.", caps.note.map(|n| n + " ").unwrap_or_default()));
+        }
         if caps.params.is_empty() {
             return Err("The NVIDIA driver allows no tuning on this GPU (no power limit range and no clock offsets: common on laptops).".into());
         }
@@ -176,7 +239,7 @@ impl GpuTuner for NvmlTuner {
     fn apply(&self, s: &Settings) -> Result<(), String> {
         let (n, g) = self.open()?;
         let t = n.tune_caps(&g);
-        let caps = caps_from(&self.name, &t);
+        let caps = caps_with(&self.name, &t, lock_get(&self.name), fan_curve::running(&self.name));
         let (clamped, _) = s.clamp(&caps);
         if &clamped != s {
             return Err("The driver's ranges changed since the confirmation. Nothing was changed; review the preset and apply again.".into());
@@ -192,6 +255,32 @@ impl GpuTuner for NvmlTuner {
         }
         if t.mem.is_some() {
             result = result.and_then(|_| n.set_mem_offset(&g, v(Knob::VramOffset), t.mem_new_api));
+        }
+        if let Some((lo, hi)) = t.clock_range {
+            let want = clamped.values.get(&Knob::MaxClock).copied().filter(|&c| c < hi);
+            result = result.and_then(|_| {
+                n.set_max_clock(&g, want.map(|c| (lo as u32, c as u32)))?;
+                lock_set(&self.name, want);
+                Ok(())
+            });
+        }
+        if let Some((count, lo, hi)) = t.fans {
+            match &clamped.fan_curve {
+                Some(c) => {
+                    let dev = NvFan { hw: self.gpu.clone(), nv: g.clone(), count };
+                    // One speed now, so a refusal shows here and not later in the background.
+                    let first = fan_curve::next_speed(None, fan_curve::speed_at(c, n.temp(&g).unwrap_or(60) as f64), (lo, hi));
+                    result = result.and_then(|_| n.set_fans(&g, count, Some(first)));
+                    if result.is_ok() {
+                        fan_curve::start(&self.name, Box::new(dev), c.clone(), (lo, hi));
+                    }
+                }
+                None => {
+                    if fan_curve::stop(&self.name) || t.fans_manual {
+                        result = result.and_then(|_| n.set_fans(&g, count, None));
+                    }
+                }
+            }
         }
         if let Err(e) = result {
             // Half a preset is worse than none.
@@ -221,8 +310,66 @@ impl GpuTuner for NvmlTuner {
         {
             errors.push(e);
         }
+        if t.clock_range.is_some() {
+            // The driver cannot say whether a limit is set: take it away every time.
+            match n.set_max_clock(&g, None) {
+                Ok(()) => lock_set(&self.name, None),
+                Err(e) if lock_get(&self.name).is_some() => errors.push(e),
+                Err(_) => {}
+            }
+        }
+        let was_running = fan_curve::stop(&self.name);
+        if let Some((count, _, _)) = t.fans
+            && (was_running || t.fans_manual)
+            && let Err(e) = n.set_fans(&g, count, None)
+        {
+            errors.push(e);
+        }
         if errors.is_empty() { Ok(()) } else { Err(errors.join("; ")) }
     }
+}
+
+/// The fan end of a software curve: one NVIDIA GPU's fans through NVML.
+struct NvFan {
+    hw: hw::Gpu,
+    nv: nvml::Gpu,
+    count: u32,
+}
+
+impl FanDevice for NvFan {
+    fn temp(&self) -> Option<u32> {
+        nvml::get().ok()?.temp(&self.nv)
+    }
+    fn set(&self, pct: Option<u32>) -> Result<(), String> {
+        nvml::get()?.set_fans(&self.nv, self.count, pct)
+    }
+    fn asleep(&self) -> bool {
+        self.hw.asleep()
+    }
+}
+
+/// The core clock limit PC Info set, kept in a file with the boot time: the driver cannot
+/// report it, and drops it at every restart.
+#[derive(Serialize, Deserialize, Default)]
+struct Locks(Vec<(String, String, i32)>);
+
+const LOCKS: &str = "nvidia_clock_limits.json";
+
+fn lock_get(gpu: &str) -> Option<i32> {
+    let boot = crate::win::boot_time();
+    let Locks(list) = crate::tuning::store::read_json(LOCKS)?;
+    list.into_iter().find(|(g, b, _)| {
+        g == gpu && chrono::DateTime::parse_from_rfc3339(b).is_ok_and(|b| (b.with_timezone(&chrono::Utc) - boot).num_seconds().abs() < 120)
+    }).map(|(_, _, mhz)| mhz)
+}
+
+fn lock_set(gpu: &str, mhz: Option<i32>) {
+    let Locks(mut list) = crate::tuning::store::read_json(LOCKS).unwrap_or_default();
+    list.retain(|(g, _, _)| g != gpu);
+    if let Some(m) = mhz {
+        list.push((gpu.to_string(), crate::win::boot_time().to_rfc3339(), m));
+    }
+    let _ = crate::tuning::store::write_json(LOCKS, &Locks(list));
 }
 
 impl GpuProvider for NvidiaGpu {
@@ -348,5 +495,38 @@ mod tests {
         assert_eq!((c.params[0].min, c.params[0].max), (-62, 0));
         assert!(c.note.as_deref().is_some_and(|n| n.contains("not supported (3)")));
         assert!(tune_text(&t).contains("[driver: core offset range"));
+    }
+
+    /// A desktop card with every NVML control: clock cap, fans run by PC Info, and the
+    /// usual preset checks working on them.
+    #[test]
+    fn clock_cap_and_software_fans() {
+        let t = nvml::TuneCaps { clock_range: Some((210, 2100)), fans: Some((2, 30, 100)), ..desktop() };
+        let c = caps_with("x", &t, None, None);
+        let cap = c.param(Knob::MaxClock).unwrap();
+        assert_eq!((cap.min, cap.max, cap.current, cap.stock()), (210, 2100, 2100, Some(2100)));
+        let f = c.fan.as_ref().unwrap();
+        assert!(f.software && f.zero_rpm.is_none());
+        assert_eq!(f.curve, default_curve((30, 100)));
+        assert_eq!(c.at_factory, Some(true));
+
+        // An undervolt preset: offset + cap + custom curve, clamped to the 15 MHz step.
+        let mut s = Settings::default();
+        s.values.insert(Knob::CoreOffset, 150);
+        s.values.insert(Knob::MaxClock, 1907);
+        s.fan_curve = Some(vec![(30, 10), (50, 45), (65, 55), (75, 70), (85, 100)]);
+        let (out, notes) = s.clamp(&c);
+        assert_eq!((out.values[&Knob::MaxClock] - 210) % 15, 0);
+        assert_eq!(out.fan_curve.as_ref().unwrap()[0], (30, 30));
+        assert!(!notes.is_empty());
+        let what: Vec<String> = crate::tuning::changes(&c, &out).into_iter().map(|c| c.what).collect();
+        assert_eq!(what, ["Core clock offset", "Max core clock", "Fan curve"]);
+
+        // What PC Info set shows as current, and then the preset matches.
+        let now = caps_with("x", &t, out.values.get(&Knob::MaxClock).copied(), out.fan_curve.clone());
+        let mut applied = now.clone();
+        applied.params.iter_mut().find(|p| p.knob == Knob::CoreOffset).unwrap().current = 150;
+        assert!(out.matches(&applied));
+        assert_eq!(now.at_factory, Some(false));
     }
 }

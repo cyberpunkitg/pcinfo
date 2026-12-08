@@ -60,7 +60,7 @@ impl Knob {
 
     pub fn hint(self) -> &'static str {
         match self {
-            Knob::MaxClock => "The highest clock the GPU may boost to. Higher is faster only if the chip stays stable; combined with an undervolt it is the usual cause of crashes.",
+            Knob::MaxClock => "The highest clock the GPU may boost to. Higher is faster only if the chip stays stable; combined with an undervolt it is the usual cause of crashes. On NVIDIA it is a cap: with a core clock offset it makes an undervolt (the capped clock is reached at a lower voltage).",
             Knob::MinClock => "The lowest clock the GPU drops to under load.",
             Knob::Voltage => "Offset from the GPU's stock voltage. Negative = undervolt: less heat and power, often higher clocks within the power limit. Too low crashes games or resets the driver.",
             Knob::PowerLimit => "How much power the card may draw, relative to stock. Higher lets it hold higher clocks under load (more heat and fan noise); lower saves power.",
@@ -133,6 +133,9 @@ pub struct FanCaps {
     pub curve: Vec<(i32, i32)>,
     /// None when zero RPM is not supported.
     pub zero_rpm: Option<bool>,
+    /// The curve is run by PC Info (the driver takes only a fixed speed): it works while
+    /// PC Info runs, and the fans go back to automatic when it exits.
+    pub software: bool,
 }
 
 /// What the driver lets PC Info change on one GPU, with current values.
@@ -222,6 +225,7 @@ impl Caps {
                     temp: r("curve_temp_range")?,
                     curve,
                     zero_rpm: on("fan", "zero_rpm_supported").then(|| on("fan", "zero_rpm")),
+                    software: false,
                 })
             })
             .flatten();
@@ -542,10 +546,27 @@ pub trait GpuTuner: Send + Sync {
     }
     /// Current values and the driver's ranges, read fresh each time.
     fn caps(&self) -> Result<Caps, String>;
+    /// Called now and then by the running GUI with the applied preset (None: nothing
+    /// applied): restarts what only lives in a process, like a software fan curve.
+    fn resume(&self, _s: Option<&Settings>) {}
     /// Applies `s` starting from factory settings. `s` must already be clamped to [`Self::caps`];
     /// if the driver's ranges changed meanwhile, nothing is written.
     fn apply(&self, s: &Settings) -> Result<(), String>;
     fn reset(&self) -> Result<(), String>;
+}
+
+/// Runs for the life of the GUI: every 30 s hands each tuner the applied preset, so what
+/// lives only in a process (NVIDIA's software fan curve) starts after `--startup` applied
+/// the preset at logon, and stops when the preset is reset elsewhere.
+pub fn resume_loop() {
+    let Ok(list) = tuners() else { return };
+    loop {
+        let state = store::state();
+        for t in &list {
+            t.resume(state.as_ref().filter(|s| s.gpu == t.name()).map(|s| &s.settings));
+        }
+        std::thread::sleep(std::time::Duration::from_secs(30));
+    }
 }
 
 /// Tunable GPUs in this PC, from each GPU's provider, discrete ones first (the one worth

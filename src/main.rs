@@ -7,6 +7,7 @@ mod collect;
 mod crash;
 mod ddc;
 mod export;
+mod fan_curve;
 mod hw;
 mod model;
 mod nvapi;
@@ -145,6 +146,8 @@ fn main() -> eframe::Result {
         crash::step("window created");
         Ok(Box::new(ui::App::new(cc)))
     }));
+    // Fans run by PC Info go back to the driver's automatic control.
+    fan_curve::stop_all();
     if let Err(e) = &r {
         let log = crash::write("renderer failed", &format!("{renderer}: {e}"));
         // The GPU renderer (Direct3D 12 / Vulkan through wgpu) did not start: old graphics

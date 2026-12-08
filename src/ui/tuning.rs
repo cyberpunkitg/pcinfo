@@ -5,7 +5,7 @@
 use super::live;
 use crate::sensors::Shared;
 use crate::tuning::store::{self, Preset, State};
-use crate::tuning::{self, Caps, Change, FanCaps, GpuTuner, Settings, guard};
+use crate::tuning::{self, Caps, Change, FanCaps, GpuTuner, Knob, Settings, guard};
 use egui::{Color32, RichText, Ui};
 use std::sync::{Arc, Mutex};
 
@@ -474,6 +474,18 @@ impl TuningUi {
                     ui.end_row();
                 }
             });
+            // NVIDIA has no voltage control: an undervolt is a clock offset plus a clock cap.
+            if let (Some(off), Some(cap)) = (caps.param(Knob::CoreOffset), caps.param(Knob::MaxClock)) {
+                ui.horizontal(|ui| {
+                    let tip = "Sets core clock offset +150 MHz and caps the clock 200 MHz under the GPU's top clock:                                about the same clocks as stock, reached at a lower voltage (less heat, power and noise).                                Run a 3D stress test afterwards; if it crashes, lower the offset in 15 MHz steps.";
+                    if ui.button("Undervolt starting point").on_hover_text(tip).clicked() {
+                        p.settings.values.insert(Knob::CoreOffset, off.clamp(150));
+                        p.settings.values.insert(Knob::MaxClock, cap.clamp(cap.max - 200));
+                        edited = true;
+                    }
+                    ui.label(RichText::new("Offset + clock cap = undervolt (the way it is done in MSI Afterburner, without its curve editor).").weak());
+                });
+            }
             if let Some(n) = &caps.note {
                 ui.label(RichText::new(n).weak());
             }
@@ -682,6 +694,16 @@ fn fan_editor(ui: &mut Ui, p: &mut Preset, fan: &FanCaps) -> bool {
             ))
             .weak(),
         );
+        if fan.software {
+            ui.label(
+                RichText::new(
+                    "PC Info runs this curve itself (the driver takes only a fixed speed): it works while PC Info runs, also hidden in the tray.                      When PC Info exits, the fans go back to the driver's automatic control. For a fixed speed, give every point the same %.",
+                )
+                .weak(),
+            );
+        }
+    } else if fan.software {
+        ui.label(RichText::new("Fans on the driver's automatic control.").weak());
     } else {
         ui.label(RichText::new(format!("Driver curve now: {}", tuning::curve_text(&fan.curve))).weak());
     }

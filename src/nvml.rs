@@ -111,7 +111,23 @@ api! {
     // The newer pair (driver 555+): offset and its range per clock and performance state.
     offsets_get = "nvmlDeviceGetClockOffsets"(Dev, *mut ClockOffset);
     offsets_set = "nvmlDeviceSetClockOffsets"(Dev, *mut ClockOffset);
+    // Highest core clock (Volta+): the GPU stays inside [min, max]. Reset = no limit.
+    lock = "nvmlDeviceSetGpuLockedClocks"(Dev, u32, u32);
+    unlock = "nvmlDeviceResetGpuLockedClocks"(Dev);
+    mem_clocks = "nvmlDeviceGetSupportedMemoryClocks"(Dev, *mut u32, *mut u32);
+    gfx_clocks = "nvmlDeviceGetSupportedGraphicsClocks"(Dev, u32, *mut u32, *mut u32);
+    // Fans: speed in % per fan; "default" hands them back to the driver's automatic control.
+    fans = "nvmlDeviceGetNumFans"(Dev, *mut u32);
+    fan_range = "nvmlDeviceGetMinMaxFanSpeed"(Dev, *mut u32, *mut u32);
+    fan_set = "nvmlDeviceSetFanSpeed_v2"(Dev, u32, u32);
+    fan_auto = "nvmlDeviceSetDefaultFanSpeed_v2"(Dev, u32);
+    fan_policy = "nvmlDeviceGetFanControlPolicy_v2"(Dev, u32, *mut u32);
 }
+
+/// `NVML_CLOCK_LIMIT_ID_RANGE_START`: as the lower bound of a locked range, "the lowest clock".
+const CLOCK_LIMIT_RANGE_START: u32 = 0xFFFF_FF00;
+/// `NVML_FAN_POLICY_MANUAL`
+const FAN_POLICY_MANUAL: u32 = 1;
 
 /// `nvmlClockOffset_v1_t`.
 #[repr(C)]
@@ -142,6 +158,12 @@ pub struct TuneCaps {
     pub core: Option<(i32, i32, i32)>,
     /// Memory clock offset in MHz: (min, max, current).
     pub mem: Option<(i32, i32, i32)>,
+    /// Highest core clock in MHz: (lowest allowed, highest = no limit).
+    pub clock_range: Option<(i32, i32)>,
+    /// Fans: count and speed range in %.
+    pub fans: Option<(u32, i32, i32)>,
+    /// Some fan is under manual control now (by PC Info or another program).
+    pub fans_manual: bool,
     /// The offsets go through the newer `nvmlDeviceGet/SetClockOffsets` (the older
     /// per-clock functions did not report a range).
     pub core_new_api: bool,
@@ -446,8 +468,55 @@ impl Nvml {
         {
             why.push(format!("power limit: the card's maximum is its default ({} W), it can only be lowered", def / 1000));
         }
+        // Highest core clock: from the lowest clock the GPU offers up to its top clock.
+        let top = self.clock(a.max_clock, d, CLOCK_GRAPHICS).filter(|c| *c > 0);
+        let clock_range = match (top, a.lock.is_some() && a.unlock.is_some()) {
+            (Some(top), true) => Some((self.lowest_clock(d).unwrap_or(300).min(top) as i32, top as i32)),
+            (None, true) => {
+                why.push("max core clock: the driver does not report the top clock".into());
+                None
+            }
+            _ => {
+                why.push("max core clock: missing in this driver".into());
+                None
+            }
+        };
+        let fans = match (self.one(a.fans, d), a.fan_set.is_some() && a.fan_auto.is_some()) {
+            (Some(n), true) if n > 0 => {
+                let (mut lo, mut hi) = (0u32, 0u32);
+                let r = a.fan_range.map_or(Ret::MAX, |f| unsafe { f(d, &mut lo, &mut hi) });
+                if r == SUCCESS && hi > lo && hi <= 100 {
+                    Some((n, lo as i32, hi as i32))
+                } else {
+                    // Speeds the driver did not bound: 30–100 %, never below what keeps air moving.
+                    why.push(format!("fan speed range: {}, using 30–100 %", self.code(r)));
+                    Some((n, 30, 100))
+                }
+            }
+            (Some(_), true) => {
+                why.push("fans: none the driver controls".into());
+                None
+            }
+            (None, _) => {
+                why.push("fans: count not reported".into());
+                None
+            }
+            _ => {
+                why.push("fans: setters missing in this driver".into());
+                None
+            }
+        };
+        let fans_manual = fans.is_some_and(|(n, _, _)| {
+            (0..n).any(|i| {
+                let mut p = 0u32;
+                a.fan_policy.is_some_and(|f| unsafe { f(d, i, &mut p) } == SUCCESS && p == FAN_POLICY_MANUAL)
+            })
+        });
         TuneCaps {
             power,
+            clock_range,
+            fans,
+            fans_manual,
             core: core_old.or(core_new),
             mem: mem_old.or(mem_new),
             core_new_api: core_new.is_some(),
@@ -469,6 +538,65 @@ impl Nvml {
     pub fn set_power_limit(&self, g: &Gpu, mw: u32) -> Result<(), String> {
         let f = self.api.power_set.ok_or("power limit: missing in this driver's NVML")?;
         self.check("power limit", unsafe { f(g.dev, mw) })
+    }
+
+    /// The lowest core clock the GPU offers (at its lowest memory clock's list).
+    fn lowest_clock(&self, d: Dev) -> Option<u32> {
+        let list = |f: &dyn Fn(*mut u32, *mut u32) -> Ret| -> Vec<u32> {
+            let mut buf = [0u32; 256];
+            let mut n = buf.len() as u32;
+            if f(&mut n, buf.as_mut_ptr()) != SUCCESS {
+                return Vec::new();
+            }
+            buf[..(n as usize).min(buf.len())].to_vec()
+        };
+        let (mf, gf) = (self.api.mem_clocks?, self.api.gfx_clocks?);
+        let mems = list(&|n, b| unsafe { mf(d, n, b) });
+        let mem = *mems.iter().max()?;
+        list(&|n, b| unsafe { gf(d, mem, n, b) }).into_iter().filter(|c| *c > 0).min()
+    }
+
+    /// Keeps the core clock inside (lowest, highest) MHz; None takes the limit away. A
+    /// driver that refuses the lowest clock as the lower bound gets "lowest of the range".
+    pub fn set_max_clock(&self, g: &Gpu, range: Option<(u32, u32)>) -> Result<(), String> {
+        match range {
+            Some((lo, hi)) => {
+                let f = self.api.lock.ok_or("max core clock: missing in this driver's NVML")?;
+                let r = unsafe { f(g.dev, lo, hi) };
+                if r == 2 {
+                    // NVML_ERROR_INVALID_ARGUMENT
+                    return self.check("max core clock", unsafe { f(g.dev, CLOCK_LIMIT_RANGE_START, hi) });
+                }
+                self.check("max core clock", r)
+            }
+            None => {
+                let f = self.api.unlock.ok_or("max core clock: missing in this driver's NVML")?;
+                self.check("max core clock reset", unsafe { f(g.dev) })
+            }
+        }
+    }
+
+    /// Sets every fan to `pct`; None hands them back to the driver's automatic control.
+    pub fn set_fans(&self, g: &Gpu, count: u32, pct: Option<u32>) -> Result<(), String> {
+        for i in 0..count {
+            match pct {
+                Some(p) => {
+                    let f = self.api.fan_set.ok_or("fan speed: missing in this driver's NVML")?;
+                    self.check("fan speed", unsafe { f(g.dev, i, p) })?;
+                }
+                None => {
+                    let f = self.api.fan_auto.ok_or("automatic fans: missing in this driver's NVML")?;
+                    self.check("automatic fans", unsafe { f(g.dev, i) })?;
+                }
+            }
+        }
+        Ok(())
+    }
+
+    /// GPU temperature in °C.
+    pub fn temp(&self, g: &Gpu) -> Option<u32> {
+        let mut t = 0u32;
+        self.api.temp.is_some_and(|f| unsafe { f(g.dev, TEMP_GPU, &mut t) } == SUCCESS).then_some(t)
     }
 
     /// What NVML answered, in words with the code.
