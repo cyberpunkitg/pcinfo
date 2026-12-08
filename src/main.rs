@@ -2,6 +2,7 @@
 
 mod adlx;
 mod autostart;
+mod card;
 mod bench;
 mod collect;
 mod crash;

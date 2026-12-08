@@ -195,6 +195,26 @@ impl App {
             if ui.button("Export report").on_hover_text(r"Saves every tab and a sensor snapshot as an HTML page and a JSON file in Documents\PC Info reports.").clicked() {
                 self.export();
             }
+            ui.menu_button("Copy system card", |ui| {
+                let data = |t: Tab| self.loader(t).and_then(|l| l.get()).map(|(s, _)| s);
+                match (data(Tab::Overview), data(Tab::Display)) {
+                    (Some(o), d) => {
+                        let d = d.map(|d| d.to_vec()).unwrap_or_default();
+                        for (label, f) in [("For Reddit / forums (table)", crate::card::Format::Markdown), ("For Discord (text)", crate::card::Format::Discord)] {
+                            if ui.button(label).clicked() {
+                                ui.ctx().copy_text(crate::card::text(&o, &d, f));
+                                self.export_msg = Some(("System card copied: paste it with Ctrl+V".into(), None));
+                                ui.close();
+                            }
+                        }
+                    }
+                    (None, _) => {
+                        ui.label("Still collecting…");
+                    }
+                }
+            })
+            .response
+            .on_hover_text("Copies a short description of this PC (CPU, GPU and driver, RAM, motherboard and BIOS, drives, monitors, Windows) to paste when someone asks for your specs. The computer's name and serial numbers are left out.");
             if let Some((msg, path)) = self.export_msg.clone() {
                 ui.label(RichText::new(msg).small());
                 if let Some(p) = path {
