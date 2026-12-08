@@ -10,6 +10,7 @@ pub mod intel;
 mod nvidia;
 mod pdh;
 pub mod smu;
+pub mod spd;
 mod sources;
 
 pub(crate) use nvidia::NvidiaSource;

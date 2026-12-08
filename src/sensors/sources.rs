@@ -21,6 +21,8 @@ pub fn create() -> (Vec<Box<dyn Source>>, Vec<String>) {
     // set up), and a disk can be slow to answer while it wakes up.
     sources.push(Box::new(Background::spawn("sensors-net", || CountersSource::new(true).map(|c| Box::new(c) as Box<dyn Source>))));
     sources.push(Box::new(Background::spawn("sensors-disk", || Some(Box::new(DriveTempSource::new()) as Box<dyn Source>))));
+    // DDR5 module temperatures from the SPD hubs (AMD chipset SMBus, PawnIO, administrator).
+    sources.push(Box::new(Background::spawn("sensors-spd", || crate::sensors::spd::SpdSource::new().map(|s| Box::new(s) as Box<dyn Source>))));
     // DPC / ISR times while the user measures them (Sensors tab).
     sources.push(Box::new(crate::latency::LatencySource));
     // Laptop batteries (none on a desktop: the thread ends at once).

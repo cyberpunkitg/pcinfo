@@ -24,6 +24,7 @@ static AMD_FAMILY17: &[u8] = include_bytes!("../assets/pawnio/AMDFamily17.bin");
 static RYZEN_SMU: &[u8] = include_bytes!("../assets/pawnio/RyzenSMU.bin");
 static INTEL_MSR: &[u8] = include_bytes!("../assets/pawnio/IntelMSR.bin");
 static INTEL_MCHBAR: &[u8] = include_bytes!("../assets/pawnio/IntelMCHBAR.bin");
+static SMBUS_PIIX4: &[u8] = include_bytes!("../assets/pawnio/SmbusPIIX4.bin");
 
 type OpenFn = unsafe extern "system" fn(*mut HANDLE) -> i32;
 type LoadFn = unsafe extern "system" fn(HANDLE, *const u8, usize) -> i32;
@@ -320,6 +321,80 @@ pub fn smu() -> &'static Mutex<Result<Smu, String>> {
 
 pub fn with_smu<T>(f: impl FnOnce(&Smu) -> T) -> Result<T, String> {
     let g = smu().lock().unwrap_or_else(|e| e.into_inner());
+    match &*g {
+        Ok(s) => Ok(f(s)),
+        Err(e) => Err(e.clone()),
+    }
+}
+
+/// The AMD chipset's SMBus (FCH, "PIIX4" compatible) through the SmbusPIIX4 module: only
+/// read transactions are sent (read byte, read word), only on port 0, the one the memory
+/// modules' SPD hubs sit on. Every transaction holds "Global\Access_SMBUS.HTP.Method", the
+/// mutex monitoring and RGB tools share, so two programs never mix their bytes on the bus;
+/// if another program holds it, the read is skipped rather than forced.
+pub struct Smbus {
+    ex: Executor,
+    mutex: HANDLE,
+}
+
+unsafe impl Send for Smbus {}
+
+impl Drop for Smbus {
+    fn drop(&mut self) {
+        unsafe {
+            let _ = CloseHandle(self.mutex);
+        }
+    }
+}
+
+/// `I2C_SMBUS_READ` and the protocols of `ioctl_smbus_xfer`.
+const SMBUS_READ: u64 = 1;
+const SMBUS_BYTE_DATA: u64 = 2;
+const SMBUS_WORD_DATA: u64 = 3;
+
+impl Smbus {
+    fn open() -> Result<Smbus, String> {
+        let ex = Executor::open(SMBUS_PIIX4, "SMBus").map_err(|e| if e.contains("did not load") { format!("{e}: not an AMD chipset?") } else { e })?;
+        let mutex = unsafe { CreateMutexW(None, false, &HSTRING::from(r"Global\Access_SMBUS.HTP.Method")) }.map_err(|e| e.to_string())?;
+        Ok(Smbus { ex, mutex })
+    }
+
+    fn locked<T>(&self, f: impl FnOnce() -> Result<T, String>) -> Result<T, String> {
+        let w = unsafe { WaitForSingleObject(self.mutex, 200) };
+        if w != WAIT_OBJECT_0 && w != WAIT_ABANDONED {
+            return Err("another program is using the SMBus".into());
+        }
+        // Port 0 only: if something else switched the port, leave it alone.
+        let port = self.ex.call1(b"ioctl_piix4_port_sel\0", &[u64::MAX]);
+        let r = match port {
+            Ok(0) => f(),
+            Ok(p) => Err(format!("the SMBus is switched to port {p}")),
+            Err(e) => Err(e),
+        };
+        unsafe {
+            let _ = ReleaseMutex(self.mutex);
+        }
+        r
+    }
+
+    /// SMBus "read byte data" from device `addr` (7-bit), register `cmd`.
+    pub fn read_byte(&self, addr: u8, cmd: u8) -> Result<u8, String> {
+        self.locked(|| self.ex.call1(b"ioctl_smbus_xfer\0", &[addr as u64, SMBUS_READ, cmd as u64, SMBUS_BYTE_DATA]).map(|v| v as u8))
+    }
+
+    /// SMBus "read word data": register `cmd` in the low byte, `cmd + 1` in the high byte.
+    pub fn read_word(&self, addr: u8, cmd: u8) -> Result<u16, String> {
+        self.locked(|| self.ex.call1(b"ioctl_smbus_xfer\0", &[addr as u64, SMBUS_READ, cmd as u64, SMBUS_WORD_DATA]).map(|v| v as u16))
+    }
+}
+
+pub fn smbus() -> &'static Mutex<Result<Smbus, String>> {
+    static S: OnceLock<Mutex<Result<Smbus, String>>> = OnceLock::new();
+    S.get_or_init(|| Mutex::new(Smbus::open()))
+}
+
+pub fn with_smbus<T>(f: impl FnOnce(&Smbus) -> T) -> Result<T, String> {
+    let g = smbus().lock().unwrap_or_else(|e| e.into_inner());
     match &*g {
         Ok(s) => Ok(f(s)),
         Err(e) => Err(e.clone()),
