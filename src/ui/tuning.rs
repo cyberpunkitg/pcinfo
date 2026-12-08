@@ -178,7 +178,7 @@ impl TuningUi {
             Err(e) => {
                 ui.heading("GPU tuning");
                 ui.label(format!("Not available: {e}."));
-                ui.label(RichText::new("PC Info tunes AMD GPUs through the AMD driver (ADLX). NVIDIA support would come through NVAPI.").weak());
+                ui.label(RichText::new("PC Info tunes AMD GPUs through the AMD driver (ADLX) and NVIDIA GPUs through NVML (power limit and clock offsets, where the driver allows them).").weak());
                 return;
             }
         };
@@ -285,7 +285,8 @@ impl TuningUi {
                     "Applying starts from factory settings, so anything a preset leaves out is stock.",
                     "A newly applied preset is \"not confirmed\". If Windows restarts, the PC crashes or the GPU driver resets before you confirm it, PC Info puts the GPU back to stock. To check after a restart, PC Info adds itself to Windows startup (current user) until you confirm or reset.",
                     "Only presets marked stable can be applied at Windows startup.",
-                    "AMD Software and tools like MSI Afterburner change the same settings; whichever changes them last wins.",
+                    "AMD Software, NVIDIA tools and MSI Afterburner change the same settings; whichever changes them last wins.",
+                    "NVIDIA GPUs forget their tuning at every restart (the driver starts at stock); mark a preset stable and \"apply at startup\" to keep it.",
                     "The CPU is read-only: Curve Optimizer and PBO belong in the BIOS.",
                 ] {
                     ui.label(format!("• {line}"));

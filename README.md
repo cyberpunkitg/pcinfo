@@ -23,7 +23,7 @@ Set `PCINFO_PROFILE` to a file path to log UI frame time and CPU use every 3 sec
 
 Building needs the MSVC Build Tools (the ADLX shim in `native/` is C++).
 
-Tabs: Overview, Sensors, CPU, GPU, Motherboard & BIOS, PCIe, Storage, Memory, Display (with DDC/CI monitor controls), GPU Tuning (AMD, presets with crash protection), Stress tests, Benchmarks, Crash history, OS & Drivers, Network & Audio, Peripherals / USB (with a live connect/disconnect log), Processes (live list, details, end process). Plan, architecture and what each later feature
+Tabs: Overview, Sensors, CPU, GPU, Motherboard & BIOS, PCIe, Storage, Memory, Display (with DDC/CI monitor controls), GPU Tuning (AMD and NVIDIA, presets with crash protection), Stress tests, Benchmarks, Crash history, OS & Drivers, Network & Audio, Peripherals / USB (with a live connect/disconnect log), Processes (live list, details, end process). Plan, architecture and what each later feature
 can and cannot do on this hardware: [ROADMAP.md](ROADMAP.md).
 
 **Export report** (top bar) saves every tab, the USB log, the process list and a sensor snapshot as one
@@ -106,6 +106,13 @@ GPU benchmark run on the discrete GPU with the most video memory, or on the one 
 (one choice for both, kept in `%LOCALAPPDATA%\pcinfo\test-gpu.txt`). GPU limits, live values, charts and reports
 use only that GPU's sensors, and a clean run marks a tuning preset stable only if it ran on the preset's GPU. The
 GPU Tuning tab lists the tunable GPUs, discrete first, each with its own presets.
+
+**NVIDIA tuning** goes through NVML, NVIDIA's documented management library in every driver: power limit (in % of
+the default, within the card's range), core clock offset (shifts the whole clock/voltage curve; with a lower power
+limit it works like an undervolt) and memory clock offset, where the driver allows them (laptops usually lock the
+power limit). Not offered: the voltage/frequency curve editor, which only undocumented NVIDIA interfaces reach.
+NVIDIA cards start at stock after every restart, so a crash undoes a preset by itself; a stable preset marked
+"apply at startup" is applied again at logon. Not yet tried on real NVIDIA hardware (testers wanted).
 
 Diagnostics: `PCINFO_GPU_BACKEND=dx12|vulkan` picks the API of the GPU tests, `PCINFO_GPU_TRACE=<file>` logs the
 steps of opening the GPU, `PCINFO_STRESS_FAULT=<logical processor>|vram|3d` injects an error to check that a test catches it.

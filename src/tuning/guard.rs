@@ -81,6 +81,11 @@ pub fn check() -> Option<String> {
             Ok(()) => format!("{reason}. The GPU was reset to stock."),
             Err(e) => format!("{reason}. Resetting to stock failed: {e}. Press \"Reset to stock\" or reset it in AMD Software."),
         }),
+        // NVIDIA starts at stock after every restart: that is not the driver giving up.
+        Decision::Forget if !tuner.keeps_after_restart() && state.applied().is_some_and(|t| crate::win::boot_time() > t.with_timezone(&Utc)) => {
+            store::forget_state(&state.gpu, &format!("preset \"{}\" ended with the restart (the NVIDIA driver starts at stock)", state.preset));
+            None
+        }
         Decision::Forget => {
             store::forget_state(&state.gpu, &format!("the driver dropped preset \"{}\" by itself", state.preset));
             Some(format!(

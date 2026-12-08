@@ -28,10 +28,14 @@ pub enum Knob {
     PowerLimit,
     Tdc,
     VramClock,
+    /// NVIDIA: offset of the whole clock/voltage curve.
+    CoreOffset,
+    /// NVIDIA: memory clock offset.
+    VramOffset,
 }
 
 impl Knob {
-    pub const ALL: [Knob; 6] = [Knob::Voltage, Knob::MaxClock, Knob::MinClock, Knob::PowerLimit, Knob::Tdc, Knob::VramClock];
+    pub const ALL: [Knob; 8] = [Knob::Voltage, Knob::CoreOffset, Knob::MaxClock, Knob::MinClock, Knob::PowerLimit, Knob::Tdc, Knob::VramClock, Knob::VramOffset];
 
     pub fn label(self) -> &'static str {
         match self {
@@ -41,12 +45,14 @@ impl Knob {
             Knob::PowerLimit => "Power limit",
             Knob::Tdc => "Current limit (TDC)",
             Knob::VramClock => "Max VRAM clock",
+            Knob::CoreOffset => "Core clock offset",
+            Knob::VramOffset => "Memory clock offset",
         }
     }
 
     pub fn unit(self) -> &'static str {
         match self {
-            Knob::MaxClock | Knob::MinClock | Knob::VramClock => "MHz",
+            Knob::MaxClock | Knob::MinClock | Knob::VramClock | Knob::CoreOffset | Knob::VramOffset => "MHz",
             Knob::Voltage => "mV",
             Knob::PowerLimit | Knob::Tdc => "%",
         }
@@ -60,6 +66,8 @@ impl Knob {
             Knob::PowerLimit => "How much power the card may draw, relative to stock. Higher lets it hold higher clocks under load (more heat and fan noise); lower saves power.",
             Knob::Tdc => "Current limit of the GPU's power stage, relative to stock.",
             Knob::VramClock => "Highest memory clock. Too high gives artifacts or crashes; GDDR memory may also just get slower because it retries transfers with errors.",
+            Knob::CoreOffset => "Shifts the GPU's whole clock/voltage curve: +100 MHz runs every voltage step 100 MHz faster. With a lower power limit this works like an undervolt (the same clocks at a lower voltage, less heat). Too high crashes games or resets the driver.",
+            Knob::VramOffset => "Added to the memory clock as NVML counts it. Too high gives artifacts or crashes; GDDR memory may also just get slower because it retries transfers with errors.",
         }
     }
 
@@ -72,6 +80,9 @@ impl Knob {
             Knob::PowerLimit => ("power", "power_limit", "power_limit_range", "power_limit_default"),
             Knob::Tdc => ("power", "tdc_limit", "tdc_limit_range", "tdc_limit_default"),
             Knob::VramClock => ("vram", "max_freq", "max_freq_range", "max_freq_default"),
+            // Not ADLX values: these keys never appear in its output.
+            Knob::CoreOffset => ("nvml", "core", "", ""),
+            Knob::VramOffset => ("nvml", "mem", "", ""),
         }
     }
 }
@@ -388,6 +399,8 @@ impl Settings {
                 Knob::PowerLimit => format!("power limit {text}"),
                 Knob::Tdc => format!("TDC {text}"),
                 Knob::VramClock => format!("VRAM {text}"),
+                Knob::CoreOffset => format!("core {text}"),
+                Knob::VramOffset => format!("memory {text}"),
             });
         }
         if let Some(t) = self.vram_timing {
@@ -518,6 +531,11 @@ pub trait GpuTuner: Send + Sync {
     /// Built into the processor.
     fn integrated(&self) -> bool {
         false
+    }
+    /// Whether the driver keeps applied settings over a restart (AMD does; NVIDIA starts at
+    /// stock every time, so a preset gone after a restart says nothing about stability).
+    fn keeps_after_restart(&self) -> bool {
+        true
     }
     /// Current values and the driver's ranges, read fresh each time.
     fn caps(&self) -> Result<Caps, String>;

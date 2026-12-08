@@ -263,6 +263,9 @@ fn nvtest(o: &mut dyn std::io::Write) {
         if let Some(r) = m.reasons {
             put(o, format!("  clocks held back by: {}\n", nvml::reasons_text(r)));
         }
+        // Read only: ranges and current values, nothing is set.
+        let t = n.tune_caps(&g);
+        put(o, format!("  tuning: {}\n  tuning raw: {t:?}\n", providers::nvidia_gpu::tune_text(&t)));
     }
     states(o, "after the queries");
     // Does the GPU fall asleep again, first with no questions, then while asked every

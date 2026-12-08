@@ -3,8 +3,10 @@
 //! reference and looked up when the DLL is loaded, the same way as PawnIO: nothing of
 //! NVIDIA's is built into PC Info, and without an NVIDIA driver nothing happens.
 //!
-//! Only reading functions are used. NVML has no hotspot or memory temperature for GeForce
-//! cards and no core voltage, so those stay empty on NVIDIA.
+//! Everything here reads, except the three tuning setters (power limit, core and memory
+//! clock offsets) that only the Tuning tab calls, after the user confirmed a preset
+//! ([`crate::providers::nvidia_gpu`]'s tuner). NVML has no hotspot or memory temperature for
+//! GeForce cards and no core voltage, so those stay empty on NVIDIA.
 //!
 //! Laptops with switchable graphics (Optimus) let the NVIDIA GPU sleep (PCI power state
 //! D3) while nothing uses it, and any NVML call about the GPU wakes it up again. So the
@@ -95,6 +97,27 @@ api! {
     arch = "nvmlDeviceGetArchitecture"(Dev, *mut u32);
     bus_width = "nvmlDeviceGetMemoryBusWidth"(Dev, *mut u32);
     cores = "nvmlDeviceGetNumGpuCores"(Dev, *mut u32);
+    // Tuning (the setters need administrator rights; none of it survives a restart).
+    power_get = "nvmlDeviceGetPowerManagementLimit"(Dev, *mut u32);
+    power_set = "nvmlDeviceSetPowerManagementLimit"(Dev, u32);
+    gpc_offset = "nvmlDeviceGetGpcClkVfOffset"(Dev, *mut i32);
+    gpc_range = "nvmlDeviceGetGpcClkMinMaxVfOffset"(Dev, *mut i32, *mut i32);
+    gpc_set = "nvmlDeviceSetGpcClkVfOffset"(Dev, i32);
+    mem_offset = "nvmlDeviceGetMemClkVfOffset"(Dev, *mut i32);
+    mem_range = "nvmlDeviceGetMemClkMinMaxVfOffset"(Dev, *mut i32, *mut i32);
+    mem_set = "nvmlDeviceSetMemClkVfOffset"(Dev, i32);
+}
+
+/// What NVML lets you tune on one GPU, read fresh. None where the GPU, the driver or the
+/// laptop's firmware does not allow it.
+#[derive(Debug, Clone, Default, PartialEq)]
+pub struct TuneCaps {
+    /// Power limit in mW: (min, max, default, current).
+    pub power: Option<(u32, u32, u32, u32)>,
+    /// Core clock offset in MHz: (min, max, current).
+    pub core: Option<(i32, i32, i32)>,
+    /// Memory clock offset in MHz: (min, max, current).
+    pub mem: Option<(i32, i32, i32)>,
 }
 
 /// Clock domains of `nvmlDeviceGetClockInfo`.
@@ -322,6 +345,58 @@ impl Nvml {
         put("PCIe link (NVML)", link(self.one(a.pcie_gen, d), self.one(a.pcie_width, d)));
         put("PCIe link max (NVML)", link(self.one(a.pcie_max_gen, d), self.one(a.pcie_max_width, d)));
         out
+    }
+}
+
+impl Nvml {
+    pub fn tune_caps(&self, g: &Gpu) -> TuneCaps {
+        let d = g.dev;
+        let a = &self.api;
+        let range = |f: Option<unsafe extern "C" fn(Dev, *mut i32, *mut i32) -> Ret>| {
+            let (mut lo, mut hi) = (0i32, 0i32);
+            (unsafe { f?(d, &mut lo, &mut hi) } == SUCCESS && hi > lo).then_some((lo, hi))
+        };
+        let offset = |r: Option<(i32, i32)>, cur: Option<unsafe extern "C" fn(Dev, *mut i32) -> Ret>, set: bool| {
+            let (lo, hi) = r?;
+            set.then_some(())?;
+            Some((lo, hi, self.one(cur, d)?))
+        };
+        let (mut lo, mut hi) = (0u32, 0u32);
+        let constraints = a.power_range.and_then(|f| (unsafe { f(d, &mut lo, &mut hi) } == SUCCESS && hi > lo).then_some((lo, hi)));
+        let power = match (constraints, self.one(a.power_default, d), self.one(a.power_get, d), a.power_set.is_some()) {
+            (Some((lo, hi)), Some(def), Some(cur), true) if def > 0 => Some((lo, hi, def, cur)),
+            _ => None,
+        };
+        TuneCaps {
+            power,
+            core: offset(range(a.gpc_range), a.gpc_offset, a.gpc_set.is_some()),
+            mem: offset(range(a.mem_range), a.mem_offset, a.mem_set.is_some()),
+        }
+    }
+
+    fn check(&self, what: &str, r: Ret) -> Result<(), String> {
+        match r {
+            SUCCESS => Ok(()),
+            4 => Err(format!("{what}: no permission (PC Info has to run as administrator)")),
+            3 => Err(format!("{what}: not supported on this GPU or driver")),
+            r => Err(format!("{what}: {}", self.error(r))),
+        }
+    }
+
+    /// Sets the power limit (mW, within [`TuneCaps::power`]).
+    pub fn set_power_limit(&self, g: &Gpu, mw: u32) -> Result<(), String> {
+        let f = self.api.power_set.ok_or("power limit: missing in this driver's NVML")?;
+        self.check("power limit", unsafe { f(g.dev, mw) })
+    }
+
+    pub fn set_core_offset(&self, g: &Gpu, mhz: i32) -> Result<(), String> {
+        let f = self.api.gpc_set.ok_or("core clock offset: missing in this driver's NVML")?;
+        self.check("core clock offset", unsafe { f(g.dev, mhz) })
+    }
+
+    pub fn set_mem_offset(&self, g: &Gpu, mhz: i32) -> Result<(), String> {
+        let f = self.api.mem_set.ok_or("memory clock offset: missing in this driver's NVML")?;
+        self.check("memory clock offset", unsafe { f(g.dev, mhz) })
     }
 }
 

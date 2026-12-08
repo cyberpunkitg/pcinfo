@@ -533,3 +533,23 @@ License Agreement: использование «только на платфор
 - Создание задания на ПК пользователя не проверялось (тестовые копии без прав администратора): проверит сам
   пользователь переключателем.
 - Отдельная запись Run «PC Info GPU tuning» (`--startup`, защита от сбоев) остаётся как была.
+
+## 28. Разгон NVIDIA через NVML (2026-12-08, 0.1.13)
+
+- Функции из публичного nvml.h (NVIDIA, разрешение на использование в заголовке; объявлены сами, как прочие в
+  nvml.rs): `nvmlDeviceGet/SetPowerManagementLimit` (мВт; диапазон — `...LimitConstraints`, по умолчанию —
+  `...DefaultLimit`), `nvmlDeviceGet/SetGpcClkVfOffset`, `nvmlDeviceGetGpcClkMinMaxVfOffset`,
+  `nvmlDeviceGet/SetMemClkVfOffset`, `nvmlDeviceGetMemClkMinMaxVfOffset` (Set* помечены deprecated в 13.0 в пользу
+  `nvmlDeviceSetClockOffsets`, но экспортируются). Коды: 3 = not supported, 4 = no permission.
+- `nvml::TuneCaps` → `nvidia_gpu::caps_from`: новые `Knob::CoreOffset`, `Knob::VramOffset` (МГц, смещение) и
+  `Knob::PowerLimit` в % от лимита по умолчанию (целочисленный пересчёт: 300/250 даёт +20, а не 19.99).
+  `at_factory` = смещения 0 и лимит = по умолчанию.
+- `NvmlTuner`: не спрашивает NVML, пока GPU спит (Optimus); `apply` — с заводских значений, при частичной ошибке
+  сбрасывает всё к заводским; `reset` — смещения 0, лимит по умолчанию.
+- Настройки NVML не переживают перезагрузку: трейт `GpuTuner::keeps_after_restart()` (NVIDIA — false); защита от
+  сбоев после перезагрузки без сбоя молча забывает неподтверждённый пресет NVIDIA вместо «драйвер сбросил сам —
+  нестабилен». Сбой (41/6008/BugCheck/4101) по-прежнему сообщается.
+- Не делаем: редактор кривой частота/напряжение (только недокументированный NVAPI), вентиляторы, фиксацию частоты
+  (`nvmlDeviceSetGpuLockedClocks` есть, но текущее значение не прочитать).
+- hwtest «== nvidia» печатает `tuning:` и `tuning raw:` (только чтение). На железе не проверено: ноутбук
+  (RTX 3050 / 4050 Laptop) и RTX 5070 брата пользователя. Записи на железо проверяют пользователи сами.

@@ -8,7 +8,9 @@
 use super::gpu::{DriverDisplay, GpuInfo, GpuProvider, Vrr};
 use crate::model::Section;
 use crate::sensors::Source;
+use crate::tuning::{Caps, GpuTuner, Knob, Param, Settings};
 use crate::{hw, nvapi, nvml};
+use std::sync::Arc;
 
 pub struct NvidiaGpu {
     gpu: hw::Gpu,
@@ -19,14 +21,8 @@ impl NvidiaGpu {
         NvidiaGpu { gpu }
     }
 
-    /// This GPU in NVML: by PCI bus and device, else by its IDs.
     fn find(&self, n: &nvml::Nvml) -> Option<nvml::Gpu> {
-        let gpus = n.gpus();
-        let addr = self.gpu.pci_addr;
-        gpus.iter()
-            .find(|g| addr.is_some_and(|(b, d, _)| g.bus.1 == b && g.bus.2 == d))
-            .or_else(|| gpus.iter().find(|g| g.vendor_id == self.gpu.vendor_id && g.device_id == self.gpu.device_id))
-            .cloned()
+        find(&self.gpu, n)
     }
 
     /// The details section. Read only while the GPU is awake.
@@ -62,7 +58,161 @@ impl NvidiaGpu {
         if let Some(r) = m.reasons {
             s.kv("Clocks held back by", nvml::reasons_text(r));
         }
+        let t = n.tune_caps(&g);
+        s.kv("Tuning (NVML)", tune_text(&t));
         s
+    }
+}
+
+/// This GPU in NVML: by PCI bus and device, else by its IDs.
+fn find(gpu: &hw::Gpu, n: &nvml::Nvml) -> Option<nvml::Gpu> {
+    let gpus = n.gpus();
+    let addr = gpu.pci_addr;
+    gpus.iter()
+        .find(|g| addr.is_some_and(|(b, d, _)| g.bus.1 == b && g.bus.2 == d))
+        .or_else(|| gpus.iter().find(|g| g.vendor_id == gpu.vendor_id && g.device_id == gpu.device_id))
+        .cloned()
+}
+
+/// One line: what NVML lets you change and the ranges (for the details and the hwtest).
+pub fn tune_text(t: &nvml::TuneCaps) -> String {
+    let mut parts = Vec::new();
+    if let Some((lo, hi, def, cur)) = t.power {
+        parts.push(format!("power limit {}–{} W (default {}, now {})", lo / 1000, hi / 1000, def / 1000, cur / 1000));
+    }
+    if let Some((lo, hi, cur)) = t.core {
+        parts.push(format!("core offset {lo:+}…{hi:+} MHz (now {cur:+})"));
+    }
+    if let Some((lo, hi, cur)) = t.mem {
+        parts.push(format!("memory offset {lo:+}…{hi:+} MHz (now {cur:+})"));
+    }
+    if parts.is_empty() { "nothing adjustable (common on laptops)".into() } else { parts.join("; ") }
+}
+
+/// Power limit in % of the default from mW.
+fn pct(mw: u32, def: u32) -> f64 {
+    (mw as f64 / def as f64 - 1.0) * 100.0
+}
+
+/// mW for a power limit of `p` % over the default, inside the driver's range.
+fn power_mw(p: i32, (lo, hi, def): (u32, u32, u32)) -> u32 {
+    ((def as f64 * (100 + p) as f64 / 100.0).round() as u32).clamp(lo, hi)
+}
+
+/// The tuning tab's view of [`nvml::TuneCaps`]: core offset, power limit in % of the
+/// default (like AMD's), memory offset.
+pub fn caps_from(gpu: &str, t: &nvml::TuneCaps) -> Caps {
+    let mut params = Vec::new();
+    if let Some((lo, hi, cur)) = t.core {
+        params.push(Param { knob: Knob::CoreOffset, min: lo, max: hi, step: 1, current: cur, default: Some(0), offset: true });
+    }
+    if let Some((lo, hi, def, cur)) = t.power {
+        // Whole percent inside the range, in integers (1.2 × 100 − 100 is 19.99… in floats).
+        let (lo64, hi64, def64) = (lo as i64, hi as i64, def as i64);
+        let (min, max) = (((lo64 * 100 + def64 - 1) / def64 - 100) as i32, (hi64 * 100 / def64 - 100) as i32);
+        if max > min {
+            let current = (pct(cur, def).round() as i32).clamp(min, max);
+            params.push(Param { knob: Knob::PowerLimit, min, max, step: 1, current, default: Some(0), offset: min < 0 });
+        }
+    }
+    if let Some((lo, hi, cur)) = t.mem {
+        params.push(Param { knob: Knob::VramOffset, min: lo, max: hi, step: 1, current: cur, default: Some(0), offset: true });
+    }
+    let at_factory = Some(t.core.is_none_or(|c| c.2 == 0) && t.mem.is_none_or(|m| m.2 == 0) && t.power.is_none_or(|p| p.3 == p.2));
+    Caps { gpu: gpu.to_string(), at_factory, params, timing: None, fan: None, state: None, old_gfx_interface: false }
+}
+
+/// Tuning through NVML: power limit and the core and memory clock offsets. None of it
+/// survives a restart (the driver starts at stock), so a crash resets it by itself; the
+/// startup entry applies a stable preset again at logon.
+struct NvmlTuner {
+    gpu: hw::Gpu,
+    name: String,
+}
+
+impl NvmlTuner {
+    /// NVML and this GPU, unless the GPU sleeps (asking would wake it).
+    fn open(&self) -> Result<(&'static nvml::Nvml, nvml::Gpu), String> {
+        if self.gpu.asleep() {
+            return Err("The GPU is asleep to save power: start a game or a 3D app, then look again (PC Info does not wake it).".into());
+        }
+        let n = nvml::get()?;
+        let g = find(&self.gpu, n).ok_or("NVML does not list this GPU")?;
+        Ok((n, g))
+    }
+}
+
+impl GpuTuner for NvmlTuner {
+    fn name(&self) -> &str {
+        &self.name
+    }
+
+    fn adapter(&self) -> &str {
+        &self.gpu.name
+    }
+
+    fn keeps_after_restart(&self) -> bool {
+        false
+    }
+
+    fn caps(&self) -> Result<Caps, String> {
+        let (n, g) = self.open()?;
+        let caps = caps_from(&self.name, &n.tune_caps(&g));
+        if caps.params.is_empty() {
+            return Err("The NVIDIA driver allows no tuning on this GPU (no power limit range and no clock offsets: common on laptops).".into());
+        }
+        Ok(caps)
+    }
+
+    fn apply(&self, s: &Settings) -> Result<(), String> {
+        let (n, g) = self.open()?;
+        let t = n.tune_caps(&g);
+        let caps = caps_from(&self.name, &t);
+        let (clamped, _) = s.clamp(&caps);
+        if &clamped != s {
+            return Err("The driver's ranges changed since the confirmation. Nothing was changed; review the preset and apply again.".into());
+        }
+        let v = |k: Knob| clamped.values.get(&k).copied().unwrap_or(0);
+        // From factory settings: what the preset leaves out goes back to stock.
+        let mut result = Ok(());
+        if let Some((lo, hi, def, _)) = t.power {
+            result = result.and_then(|_| n.set_power_limit(&g, power_mw(v(Knob::PowerLimit), (lo, hi, def))));
+        }
+        if t.core.is_some() {
+            result = result.and_then(|_| n.set_core_offset(&g, v(Knob::CoreOffset)));
+        }
+        if t.mem.is_some() {
+            result = result.and_then(|_| n.set_mem_offset(&g, v(Knob::VramOffset)));
+        }
+        if let Err(e) = result {
+            // Half a preset is worse than none.
+            let _ = self.reset();
+            return Err(format!("{e}. The GPU was put back to stock."));
+        }
+        Ok(())
+    }
+
+    fn reset(&self) -> Result<(), String> {
+        let (n, g) = self.open()?;
+        let t = n.tune_caps(&g);
+        let mut errors = Vec::new();
+        if t.core.is_some_and(|c| c.2 != 0)
+            && let Err(e) = n.set_core_offset(&g, 0)
+        {
+            errors.push(e);
+        }
+        if t.mem.is_some_and(|m| m.2 != 0)
+            && let Err(e) = n.set_mem_offset(&g, 0)
+        {
+            errors.push(e);
+        }
+        if let Some((_, _, def, cur)) = t.power
+            && cur != def
+            && let Err(e) = n.set_power_limit(&g, def)
+        {
+            errors.push(e);
+        }
+        if errors.is_empty() { Ok(()) } else { Err(errors.join("; ")) }
     }
 }
 
@@ -99,6 +249,13 @@ impl GpuProvider for NvidiaGpu {
         GpuInfo { sections: vec![self.details()], ..Default::default() }
     }
 
+    fn tuner(&self) -> Result<Arc<dyn GpuTuner>, String> {
+        if !nvml::installed() {
+            return Err("the NVIDIA driver's nvml.dll was not found".into());
+        }
+        Ok(Arc::new(NvmlTuner { gpu: self.gpu.clone(), name: self.gpu.name.trim().to_string() }))
+    }
+
     /// G-SYNC for each display this GPU drives. A laptop's NVIDIA GPU usually drives none
     /// (the built-in screen hangs on the integrated GPU) and may be asleep: then NVAPI is
     /// not started at all. A GPU that drives a display is awake anyway.
@@ -130,5 +287,41 @@ impl GpuProvider for NvidiaGpu {
                 })
             })
             .collect()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// Ranges like a desktop RTX card's (power 150–300 W around 250 W).
+    fn desktop() -> nvml::TuneCaps {
+        nvml::TuneCaps { power: Some((150_000, 300_000, 250_000, 250_000)), core: Some((-1000, 1000, 0)), mem: Some((-1000, 3000, 0)) }
+    }
+
+    #[test]
+    fn caps_and_power_percent() {
+        let c = caps_from("NVIDIA GeForce RTX 5070", &desktop());
+        let knobs: Vec<Knob> = c.params.iter().map(|p| p.knob).collect();
+        assert_eq!(knobs, [Knob::CoreOffset, Knob::PowerLimit, Knob::VramOffset]);
+        let p = c.param(Knob::PowerLimit).unwrap();
+        assert_eq!((p.min, p.max, p.current), (-40, 20, 0));
+        assert_eq!(c.at_factory, Some(true));
+        assert_eq!(power_mw(-10, (150_000, 300_000, 250_000)), 225_000);
+        assert_eq!(power_mw(50, (150_000, 300_000, 250_000)), 300_000);
+        // A limit set to -10 % reads back as -10 %, and the settings match.
+        let tuned = nvml::TuneCaps { power: Some((150_000, 300_000, 250_000, 225_000)), core: Some((-1000, 1000, 150)), ..desktop() };
+        let c = caps_from("x", &tuned);
+        assert_eq!(c.at_factory, Some(false));
+        let mut s = Settings::default();
+        s.values.insert(Knob::PowerLimit, -10);
+        s.values.insert(Knob::CoreOffset, 150);
+        assert!(s.matches(&c));
+    }
+
+    #[test]
+    fn locked_laptop_has_nothing() {
+        let c = caps_from("x", &nvml::TuneCaps { power: Some((60_000, 60_000, 60_000, 60_000)), core: None, mem: None });
+        assert!(c.params.is_empty());
     }
 }
