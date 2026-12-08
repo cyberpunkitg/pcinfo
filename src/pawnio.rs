@@ -23,6 +23,7 @@ use windows::core::{HSTRING, s};
 static AMD_FAMILY17: &[u8] = include_bytes!("../assets/pawnio/AMDFamily17.bin");
 static RYZEN_SMU: &[u8] = include_bytes!("../assets/pawnio/RyzenSMU.bin");
 static INTEL_MSR: &[u8] = include_bytes!("../assets/pawnio/IntelMSR.bin");
+static INTEL_MCHBAR: &[u8] = include_bytes!("../assets/pawnio/IntelMCHBAR.bin");
 
 type OpenFn = unsafe extern "system" fn(*mut HANDLE) -> i32;
 type LoadFn = unsafe extern "system" fn(HANDLE, *const u8, usize) -> i32;
@@ -229,6 +230,44 @@ pub fn intel() -> &'static Mutex<Result<Intel, String>> {
 /// Runs `f` with the Intel executor, or returns why it is not available.
 pub fn with_intel<T>(f: impl FnOnce(&Intel) -> T) -> Result<T, String> {
     let g = intel().lock().unwrap_or_else(|e| e.into_inner());
+    match &*g {
+        Ok(a) => Ok(f(a)),
+        Err(e) => Err(e.clone()),
+    }
+}
+
+/// An open PawnIO executor with the Intel MCHBAR module: read-only access to the memory
+/// controller's registers (the module has no write function).
+pub struct IntelMchbar {
+    ex: Executor,
+}
+
+impl IntelMchbar {
+    fn open() -> Result<IntelMchbar, String> {
+        Executor::open(INTEL_MCHBAR, "Intel MCHBAR")
+            .map(|ex| IntelMchbar { ex })
+            .map_err(|e| if e.contains("did not load") { format!("{e}: this Intel CPU's memory controller is not supported by the module") } else { e })
+    }
+
+    /// One 32-bit register at `offset` in the MCHBAR window (4-byte aligned).
+    pub fn dword(&self, offset: u32) -> Result<u32, String> {
+        self.ex.call1(b"ioctl_read_dword\0", &[offset as u64]).map(|v| v as u32)
+    }
+
+    /// One 64-bit register at `offset` (8-byte aligned).
+    pub fn qword(&self, offset: u32) -> Result<u64, String> {
+        self.ex.call1(b"ioctl_read_qword\0", &[offset as u64])
+    }
+}
+
+pub fn intel_mchbar() -> &'static Mutex<Result<IntelMchbar, String>> {
+    static M: OnceLock<Mutex<Result<IntelMchbar, String>>> = OnceLock::new();
+    M.get_or_init(|| Mutex::new(IntelMchbar::open()))
+}
+
+/// Runs `f` with the MCHBAR executor, or returns why it is not available.
+pub fn with_intel_mchbar<T>(f: impl FnOnce(&IntelMchbar) -> T) -> Result<T, String> {
+    let g = intel_mchbar().lock().unwrap_or_else(|e| e.into_inner());
     match &*g {
         Ok(a) => Ok(f(a)),
         Err(e) => Err(e.clone()),

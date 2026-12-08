@@ -28,6 +28,12 @@ pub fn collect() -> Vec<Section> {
     vec![summary(&mods, &arrays), modules(&mods), crate::providers::cpu::get().memory_timings(), windows_usage(&pagefiles)]
 }
 
+/// The speed Windows reports for the slowest module (MT/s).
+pub fn configured_mt_s() -> Option<f64> {
+    let con = w::connect("ROOT\\CIMV2")?;
+    w::query(&con, "SELECT ConfiguredClockSpeed FROM Win32_PhysicalMemory").iter().filter_map(|m| w::u64v(m, "ConfiguredClockSpeed")).filter(|&s| s > 0).min().map(|s| s as f64)
+}
+
 /// "32 GB DDR5 at 6000 MT/s": one line about the RAM, for benchmark results.
 pub fn summary_line() -> Option<String> {
     let con = w::connect("ROOT\\CIMV2")?;

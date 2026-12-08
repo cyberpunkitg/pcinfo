@@ -68,11 +68,13 @@ DEALINGS IN THE SOFTWARE.
 
 ## PawnIO modules
 
-`assets/pawnio/AMDFamily17.bin`, `assets/pawnio/RyzenSMU.bin` and `assets/pawnio/IntelMSR.bin` are module
+`assets/pawnio/AMDFamily17.bin`, `assets/pawnio/RyzenSMU.bin`, `assets/pawnio/IntelMSR.bin` and `assets/pawnio/IntelMCHBAR.bin` are module
 blobs from [namazso/PawnIO.Modules](https://github.com/namazso/PawnIO.Modules) 0.2.12, LGPL-2.1-or-later (full
 text in `assets/pawnio/COPYING`). They are embedded unmodified and run by the PawnIO driver, which the user
 installs separately (pawnio.eu). PC Info calls only their read functions: SMN/MSR reads, and the SMU table
-functions (resolve, refresh, read); IntelMSR's write function is never called. `SmbusPIIX4.bin` is kept for later
+functions (resolve, refresh, read), the MCHBAR register reads; IntelMSR's write function is never called and
+IntelMCHBAR has none. The Intel memory controller register layout (offsets and bit fields, facts only, no code) is
+the one documented in Intel's datasheets and used by memtest86+ (`system/imc/x86/intel_adl.c`). `SmbusPIIX4.bin` is kept for later
 and not embedded.
 
 To comply with the LGPL, the module sources are available from the repository above, and the blobs can be

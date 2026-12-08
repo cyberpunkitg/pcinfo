@@ -148,6 +148,12 @@ pub fn vendor() -> String {
     cpuid().vendor
 }
 
+/// CPUID family and model (display values).
+pub fn family_model() -> (u32, u32) {
+    let id = cpuid();
+    (id.family, id.model)
+}
+
 fn cpuid() -> CpuId {
     let r0 = __cpuid(0);
     let mut v = Vec::new();

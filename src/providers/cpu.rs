@@ -215,9 +215,21 @@ impl CpuProvider for IntelCpu {
     }
 
     fn memory_timings(&self) -> Section {
-        let mut s = Section::new("Timings");
-        s.note("Reading the timings from an Intel memory controller is not done yet (planned: PawnIO's IntelMCHBAR module). The speed and the modules above come from Windows.");
-        s
+        let (family, model) = crate::collect::cpu::family_model();
+        if !crate::collect::intel_imc::supported(family, model) {
+            let mut s = Section::new("Timings");
+            s.note("Reading the timings is supported for Intel Core 12th–14th gen (Alder Lake, Raptor Lake) so far. The speed and the modules above come from Windows.");
+            return s;
+        }
+        let regs = crate::pawnio::with_intel_mchbar(crate::collect::intel_imc::read).and_then(|r| r).map_err(|e| {
+            let how = if crate::pawnio::installed() {
+                "Run PC Info as administrator to read them"
+            } else {
+                "They can be read through the free PawnIO driver (pawnio.eu): install it, then run PC Info as administrator"
+            };
+            format!("{e}. {how}")
+        });
+        crate::collect::intel_imc::section(regs, crate::collect::memory::configured_mt_s())
     }
 
     fn cpu_tab(&self, topo: &crate::collect::cpu::Topology) -> Vec<Section> {
@@ -285,6 +297,13 @@ impl CpuProvider for IntelCpu {
             for m in INTEL_DUMP {
                 o += &format!("msr {m:#05x} = {:?}\n", read(m).map(|v| format!("{v:#018x}")));
             }
+            let (family, model) = crate::collect::cpu::family_model();
+            o += &format!("memory controller (IntelMCHBAR), supported model: {}\n", crate::collect::intel_imc::supported(family, model));
+            match crate::pawnio::with_intel_mchbar(crate::collect::intel_imc::hwtest) {
+                Ok(t) => o += &t,
+                Err(e) => o += &format!("mchbar: {e}\n"),
+            }
+            o += &format!("Windows memory speed: {:?} MT/s\n", crate::collect::memory::configured_mt_s());
             let target = read(i::MSR_TEMPERATURE_TARGET).ok();
             let tj = target.and_then(i::tj_max);
             o += &format!("TjMax: {tj:?}, TCC offset: {:?}\n", target.map(i::tcc_offset));

@@ -9,6 +9,7 @@ pub mod displays_win;
 pub mod edid;
 pub mod evtlog;
 pub mod gpu;
+pub mod intel_imc;
 pub mod memory;
 pub mod netaudio;
 pub mod os;
