@@ -11,6 +11,7 @@ pub mod disk_ioctl;
 pub mod displays_win;
 pub mod edid;
 pub mod evtlog;
+pub mod gaming;
 pub mod gpu;
 pub mod intel_imc;
 pub mod memory;

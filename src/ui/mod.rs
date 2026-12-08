@@ -72,7 +72,19 @@ fn start_tab() -> Tab {
         .map_or(Tab::Overview, |(t, _)| *t)
 }
 
+type GamingChecks = std::sync::Arc<std::sync::Mutex<Option<Vec<crate::collect::gaming::Check>>>>;
+
+/// Reads the gaming settings on a thread (WMI and the registry: a fraction of a second).
+fn load_gaming(slot: &GamingChecks, ctx: egui::Context) {
+    let slot = slot.clone();
+    let _ = std::thread::Builder::new().name("gaming-checks".into()).spawn(move || {
+        *slot.lock().unwrap_or_else(|e| e.into_inner()) = Some(crate::collect::gaming::checks());
+        ctx.request_repaint();
+    });
+}
+
 pub struct App {
+    gaming: GamingChecks,
     tab: Tab,
     loaders: Vec<(Tab, Loader)>,
     sensors: crate::sensors::Shared,
@@ -109,6 +121,7 @@ impl App {
         std::thread::spawn(crate::tuning_log::record_observed);
         crate::crash::step("app: starting tab loaders and sensors");
         let app = App {
+            gaming: Default::default(),
             tab: start_tab(),
             loaders: vec![
                 (Tab::Overview, Loader::new("overview", overview::collect)),
@@ -157,6 +170,7 @@ impl App {
         );
         crate::fps_log::set_recording(app.settings.record_sessions);
         crate::overlay::set_layout(app.settings.overlay_corner, app.settings.overlay_pos, app.settings.overlay_scale);
+        load_gaming(&app.gaming, ctx.clone());
         crate::overlay::start(app.sensors.clone());
         // A task left by a copy of PC Info in another folder now points here.
         std::thread::spawn(crate::autostart::sync);
@@ -429,6 +443,7 @@ impl App {
             Some((sections, secs)) => {
                 if tab == Tab::Overview {
                     self.checkup(ui);
+                    self.gaming_setup(ui);
                 }
                 // The USB connect/disconnect log goes on top of the Peripherals tab.
                 let sections = if tab == Tab::Usb {
@@ -534,6 +549,90 @@ impl App {
         ui.add_space(8.0);
         if let Some(t) = go {
             self.tab = t;
+        }
+    }
+
+    /// Windows settings that matter for games, with a button to the page where each is set,
+    /// plus EXPO and the monitor's refresh rate from the collected tabs.
+    fn gaming_setup(&mut self, ui: &mut Ui) {
+        use crate::collect::gaming::Check;
+        let mut list: Vec<Check> = match self.gaming.lock().unwrap_or_else(|e| e.into_inner()).clone() {
+            Some(l) => l,
+            None => return,
+        };
+        let row = |s: &Section, k: &str| s.rows.iter().find(|r| r.key == k).cloned();
+        if let Some((o, _)) = self.loader(Tab::Overview).and_then(|l| l.get())
+            && let Some(m) = o.iter().find(|s| s.title == "Memory")
+        {
+            let num = |k: &str| row(m, k).and_then(|r| r.value.split_whitespace().next()?.parse::<u32>().ok());
+            if let (Some(now), Some(jedec)) = (num("Speed"), num("JEDEC default speed")) {
+                list.push(Check {
+                    name: "Memory profile (EXPO / XMP)",
+                    state: if now > jedec { format!("On: {now} MT/s") } else { format!("Off: {now} MT/s (the modules' standard speed)") },
+                    good: Some(now > jedec),
+                    hint: "The memory's rated speed is a profile turned on in the BIOS (AMD EXPO, Intel XMP); without it the RAM runs at the slower JEDEC standard speed and games lose FPS, X3D CPUs less so.".into(),
+                    open: None,
+                });
+            }
+        }
+        if let Some((d, _)) = self.loader(Tab::Display).and_then(|l| l.get()) {
+            for s in d.iter() {
+                if let Some(r) = row(s, "Refresh rate") {
+                    let low = r.level == crate::model::Level::Warn;
+                    list.push(Check {
+                        name: "Monitor refresh rate",
+                        state: format!("{}: {}", s.title, r.value),
+                        good: Some(!low),
+                        hint: r.hint.clone().unwrap_or_else(|| "The monitor runs at its highest refresh rate.".into()),
+                        open: Some(("Open Advanced display", "ms-settings:display-advanced")),
+                    });
+                }
+            }
+        }
+        let bad = list.iter().filter(|c| c.good == Some(false)).count();
+        let title = if bad == 0 { "Gaming setup: all set".to_string() } else { format!("Gaming setup: {bad} setting{} worth changing", if bad == 1 { "" } else { "s" }) };
+        let color = if bad == 0 { egui::Color32::from_rgb(110, 200, 120) } else { ui.visuals().warn_fg_color };
+        let mut reload = false;
+        egui::Frame::new().fill(ui.visuals().faint_bg_color).inner_margin(10.0).corner_radius(6.0).show(ui, |ui| {
+            ui.set_width(ui.available_width());
+            egui::CollapsingHeader::new(RichText::new(title).strong().color(color)).id_salt(("gaming-setup", bad > 0)).default_open(bad > 0).show(ui, |ui| {
+                ui.label(RichText::new("Windows settings that change how games run. \"Open\" takes you to the page where the setting is; PC Info changes nothing itself.").weak().small());
+                ui.add_space(4.0);
+                egui::Grid::new("gaming-grid").num_columns(4).spacing([12.0, 6.0]).show(ui, |ui| {
+                    for c in &list {
+                        let (mark, col) = match c.good {
+                            Some(true) => ("●", egui::Color32::from_rgb(110, 200, 120)),
+                            Some(false) => ("▲", ui.visuals().warn_fg_color),
+                            None => ("○", ui.visuals().weak_text_color()),
+                        };
+                        ui.colored_label(col, mark);
+                        ui.label(RichText::new(c.name).strong()).on_hover_text(&c.hint);
+                        ui.label(&c.state).on_hover_text(&c.hint);
+                        match c.open {
+                            Some((label, target)) => {
+                                if ui.small_button(label).clicked() {
+                                    crate::collect::gaming::open(target);
+                                }
+                            }
+                            None if c.good == Some(false) => {
+                                ui.label(RichText::new("in the BIOS").weak().small());
+                            }
+                            None => {
+                                ui.label("");
+                            }
+                        }
+                        ui.end_row();
+                    }
+                });
+                ui.add_space(2.0);
+                if ui.small_button("Check again").on_hover_text("After changing a setting").clicked() {
+                    reload = true;
+                }
+            });
+        });
+        ui.add_space(8.0);
+        if reload {
+            load_gaming(&self.gaming, ui.ctx().clone());
         }
     }
 

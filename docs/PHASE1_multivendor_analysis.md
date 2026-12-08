@@ -666,3 +666,9 @@ License Agreement: использование «только на платфор
 - `sensors/wifi.rs`: WlanQueryInterface current_connection / rssi / channel; SSID и BSSID не читаются. Здесь:
   Realtek 8922AE, канал 100, -68 dBm, 1201/960 Мбит/с, ~10 мс на опрос.
 - `card.rs`: «Copy system card» — Markdown-таблица или текст для Discord из Overview и Display, без имени ПК.
+- Gaming setup (Overview, `collect/gaming.rs`): HAGS, Game Mode, фоновая запись Game Bar (HistoricalCaptureEnabled),
+  оптимизации оконных игр (DirectXUserGlobalSettings SwapEffectUpgradeEnable), акселерация мыши (MouseSpeed),
+  план питания (GUID, Power saver = плохо), режим питания (PowerGetEffectiveOverlayScheme из powrprof), целостность
+  памяти (только информация), EXPO (скорость > JEDEC) и частота монитора (строка Display с Warn). Кнопка открывает
+  страницу настроек (ms-settings:, control.exe, windowsdefender:); PC Info сам ничего не меняет. Здесь: всё в порядке,
+  кроме включённой акселерации мыши.
