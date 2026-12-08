@@ -26,7 +26,7 @@ mod ui;
 mod win;
 
 fn main() -> eframe::Result {
-    const CLI: [&str; 7] = ["--dump", "--hwtest", "--stress", "--bench", "--export", "--startup", "--fps"];
+    const CLI: [&str; 8] = ["--dump", "--hwtest", "--stress", "--bench", "--export", "--startup", "--fps", "--log"];
     let gui = !std::env::args().any(|a| CLI.contains(&a.as_str()));
     crash::install(gui);
     // `pcinfo --dump`: print every tab as JSON and a few sensor samples, no window.
@@ -47,6 +47,12 @@ fn main() -> eframe::Result {
         let secs = args.get(i + 1).and_then(|a| a.parse::<u64>().ok()).unwrap_or(10);
         let file = args.iter().skip(i + 1).find(|a| a.parse::<u64>().is_err() && !a.starts_with("--")).cloned();
         fps_cli(secs, file.as_deref());
+        return Ok(());
+    }
+    // `pcinfo --log [seconds]`: record every sensor to a CSV file, no window.
+    if let Some(i) = args.iter().position(|a| a == "--log") {
+        let secs = args.get(i + 1).and_then(|a| a.parse::<u64>().ok()).unwrap_or(60);
+        log_cli(secs);
         return Ok(());
     }
     // `pcinfo --stress <test> <seconds> [key=value ...]`: run a stress test without a window
@@ -257,6 +263,28 @@ fn bartest() -> String {
         );
     }
     out
+}
+
+/// Records the sensors for `secs` seconds into a CSV file and prints where it went.
+fn log_cli(secs: u64) {
+    #[cfg(not(debug_assertions))]
+    unsafe {
+        let _ = windows::Win32::System::Console::AttachConsole(u32::MAX);
+    }
+    let store = sensors::start(|| {});
+    // Wait for the slow sources (GPU, CPU through PawnIO) to report once.
+    std::thread::sleep(std::time::Duration::from_secs(4));
+    let list = store.lock().unwrap().sensors.clone();
+    match sensors::csvlog::start(&list) {
+        Ok(p) => {
+            println!("recording {} sensors for {secs} s to {}", list.len(), p.display());
+            std::thread::sleep(std::time::Duration::from_secs(secs));
+            if let Some((p, rows)) = sensors::csvlog::stop() {
+                println!("saved {rows} rows: {}", p.display());
+            }
+        }
+        Err(e) => println!("could not record: {e}"),
+    }
 }
 
 fn nvtest(o: &mut dyn std::io::Write) {

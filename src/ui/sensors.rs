@@ -30,6 +30,8 @@ pub struct SensorsUi {
     vram_total: HashMap<String, u64>,
     /// `--page <device key prefix | custom | combined>`: the page to open first.
     start_page: Option<String>,
+    /// Where the CSV recording went or why it did not start.
+    csv_note: Option<String>,
 }
 
 /// Fast lookup of the current sensors by id.
@@ -77,7 +79,7 @@ impl SensorsUi {
         let start_page = args.iter().position(|a| a == "--page").and_then(|i| args.get(i + 1)).map(|s| s.to_lowercase());
         let view = if start_page.as_deref().is_some_and(|p| p == "custom" || p == "combined") { View::Custom } else { View::Devices };
         let combined = start_page.as_deref() == Some("combined");
-        SensorsUi { selected, window_secs: 60.0, view, device: "cpu".into(), combined, cpu_name, vram_total, start_page }
+        SensorsUi { selected, window_secs: 60.0, view, device: "cpu".into(), combined, cpu_name, vram_total, start_page, csv_note: None }
     }
 
     pub fn show(&mut self, ui: &mut Ui, store: &Shared, filter: &str, topo: &Topology) {
@@ -131,6 +133,33 @@ impl SensorsUi {
             });
             if ui.button("Reset min/max/avg").clicked() {
                 store.lock().unwrap().reset_stats();
+            }
+            ui.separator();
+            match crate::sensors::csvlog::status() {
+                Some((path, rows, secs)) => {
+                    if ui.button(RichText::new("⏹ Stop recording").color(egui::Color32::from_rgb(230, 90, 80))).clicked() {
+                        crate::sensors::csvlog::stop();
+                        self.csv_note = Some(format!("Saved {}", path.display()));
+                    }
+                    ui.label(RichText::new(format!("recording: {rows} rows, {}:{:02}", secs / 60, secs % 60)).weak())
+                        .on_hover_text(path.display().to_string());
+                }
+                None => {
+                    if ui
+                        .button("⏺ Record CSV")
+                        .on_hover_text("Writes every sensor once per sample to a CSV file in Documents › PC Info reports (opens in Excel). Keeps recording while PC Info is in the tray.")
+                        .clicked()
+                    {
+                        let sensors = store.lock().unwrap().sensors.clone();
+                        self.csv_note = Some(match crate::sensors::csvlog::start(&sensors) {
+                            Ok(p) => format!("Recording to {}", p.display()),
+                            Err(e) => format!("Could not start recording: {e}"),
+                        });
+                    }
+                }
+            }
+            if let Some(n) = &self.csv_note {
+                ui.label(RichText::new(n).weak().small());
             }
         });
     }
