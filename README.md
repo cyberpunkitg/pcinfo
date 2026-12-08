@@ -99,6 +99,16 @@ steps of opening the GPU, `PCINFO_STRESS_FAULT=<logical processor>|vram|3d` inje
 
 Third-party components and their licenses: [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md).
 
+## Game overlay
+
+"Game overlay" at the bottom of the tab list (or **Ctrl+Shift+O**) shows a small panel in the top-left corner over
+games: frame rate (green from 60, yellow from 30), average, 1 % low, the last frame time and a chart of recent frame
+times (hitches in red), then GPU temperature, hotspot, power, load and video memory, CPU temperature, power and load,
+and RAM. The game is the program in front that draws frames. Clicks pass through the panel and it never takes the
+focus. Frame times come from Windows' event tracing (the same events PresentMon uses): nothing is injected into the
+game, so anti-cheat systems are not involved. It is visible over borderless and windowed games, not over exclusive
+fullscreen. `pcinfo --fps [seconds]` prints the frame rates of the programs that draw.
+
 ## Tested hardware
 
 | Machine | CPU | GPU | Memory | What was checked |

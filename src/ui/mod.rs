@@ -146,6 +146,7 @@ impl App {
                 move || tray_tip(&sensors.lock().unwrap().snapshot)
             },
         );
+        crate::overlay::start(app.sensors.clone());
         crate::usb_log::start({
             let ctx = ctx.clone();
             move || ctx.request_repaint()
@@ -246,6 +247,17 @@ impl App {
         }
         ui.with_layout(egui::Layout::bottom_up(egui::Align::Min), |ui| {
             ui.add_space(6.0);
+            let mut on = crate::overlay::is_on();
+            let r = ui.checkbox(&mut on, "Game overlay (Ctrl+Shift+O)").on_hover_text(
+                "A small panel over games: frame rate, 1 % low, frame time chart, GPU, CPU and RAM. Clicks pass through it. \
+                 Visible over borderless and windowed games, not over exclusive fullscreen.",
+            );
+            if r.changed() {
+                crate::overlay::set_on(on);
+            }
+            if let Some(e) = crate::overlay::error() {
+                ui.label(RichText::new(e).small().weak());
+            }
             let tray = ui
                 .checkbox(&mut self.settings.close_to_tray, "Close to tray")
                 .on_hover_text("Closing the window keeps PC Info running in the notification area (USB log, GPU tuning crash protection). Exit from the tray icon's menu.")

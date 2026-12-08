@@ -2,3 +2,4 @@
 //! apart from the main program.
 
 pub mod frames;
+pub mod window;

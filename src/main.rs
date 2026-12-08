@@ -10,6 +10,7 @@ mod hw;
 mod model;
 mod nvapi;
 mod nvml;
+mod overlay;
 mod providers;
 mod sensors;
 mod stress;
