@@ -474,6 +474,9 @@ impl TuningUi {
                     ui.end_row();
                 }
             });
+            if let Some(n) = &caps.note {
+                ui.label(RichText::new(n).weak());
+            }
             if caps.old_gfx_interface {
                 ui.label(RichText::new("Core clock and voltage use an older driver interface on this GPU that PC Info does not write; change them in AMD Software.").weak());
             }

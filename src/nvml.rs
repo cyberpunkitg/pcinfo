@@ -108,6 +108,28 @@ api! {
     mem_offset = "nvmlDeviceGetMemClkVfOffset"(Dev, *mut i32);
     mem_range = "nvmlDeviceGetMemClkMinMaxVfOffset"(Dev, *mut i32, *mut i32);
     mem_set = "nvmlDeviceSetMemClkVfOffset"(Dev, i32);
+    // The newer pair (driver 555+): offset and its range per clock and performance state.
+    offsets_get = "nvmlDeviceGetClockOffsets"(Dev, *mut ClockOffset);
+    offsets_set = "nvmlDeviceSetClockOffsets"(Dev, *mut ClockOffset);
+}
+
+/// `nvmlClockOffset_v1_t`.
+#[repr(C)]
+#[derive(Default, Clone, Copy, Debug)]
+struct ClockOffset {
+    version: u32,
+    clock: u32,
+    pstate: u32,
+    offset: i32,
+    min: i32,
+    max: i32,
+}
+
+impl ClockOffset {
+    /// `nvmlClockOffset_v1`: NVML_STRUCT_VERSION(ClockOffset, 1), for P0 (full speed).
+    fn new(clock: u32, offset: i32) -> ClockOffset {
+        ClockOffset { version: size_of::<ClockOffset>() as u32 | (1 << 24), clock, pstate: 0, offset, ..Default::default() }
+    }
 }
 
 /// What NVML lets you tune on one GPU, read fresh. None where the GPU, the driver or the
@@ -120,6 +142,12 @@ pub struct TuneCaps {
     pub core: Option<(i32, i32, i32)>,
     /// Memory clock offset in MHz: (min, max, current).
     pub mem: Option<(i32, i32, i32)>,
+    /// The offsets go through the newer `nvmlDeviceGet/SetClockOffsets` (the older
+    /// per-clock functions did not report a range).
+    pub core_new_api: bool,
+    pub mem_new_api: bool,
+    /// Why a value is missing: what the driver answered, for the tab and hwtest.
+    pub why: Vec<String>,
 }
 
 /// Clock domains of `nvmlDeviceGetClockInfo`.
@@ -362,25 +390,69 @@ impl Nvml {
     pub fn tune_caps(&self, g: &Gpu) -> TuneCaps {
         let d = g.dev;
         let a = &self.api;
-        let range = |f: Option<unsafe extern "C" fn(Dev, *mut i32, *mut i32) -> Ret>| {
+        let mut why = Vec::new();
+        // Older functions: range, current, setter present. Each failure noted with the code.
+        let mut old = |what: &str,
+                       rf: Option<unsafe extern "C" fn(Dev, *mut i32, *mut i32) -> Ret>,
+                       cur: Option<unsafe extern "C" fn(Dev, *mut i32) -> Ret>,
+                       set: bool|
+         -> Option<(i32, i32, i32)> {
+            let Some(rf) = rf else {
+                why.push(format!("{what} range: missing in this driver"));
+                return None;
+            };
             let (mut lo, mut hi) = (0i32, 0i32);
-            (unsafe { f?(d, &mut lo, &mut hi) } == SUCCESS && hi > lo).then_some((lo, hi))
+            let r = unsafe { rf(d, &mut lo, &mut hi) };
+            if r != SUCCESS || hi <= lo {
+                why.push(format!("{what} range: {} ({lo}..{hi})", self.code(r)));
+                return None;
+            }
+            if !set {
+                why.push(format!("{what}: setter missing"));
+                return None;
+            }
+            let mut c = 0i32;
+            let r = cur.map_or(Ret::MAX, |f| unsafe { f(d, &mut c) });
+            if r != SUCCESS {
+                why.push(format!("{what} now: {}", self.code(r)));
+                return None;
+            }
+            Some((lo, hi, c))
         };
-        let offset = |r: Option<(i32, i32)>, cur: Option<unsafe extern "C" fn(Dev, *mut i32) -> Ret>, set: bool| {
-            let (lo, hi) = r?;
-            set.then_some(())?;
-            Some((lo, hi, self.one(cur, d)?))
+        let core_old = old("core offset", a.gpc_range, a.gpc_offset, a.gpc_set.is_some());
+        let mem_old = old("memory offset", a.mem_range, a.mem_offset, a.mem_set.is_some());
+        // Newer function: one call gives the offset and its range.
+        let mut new = |what: &str, clock: u32| -> Option<(i32, i32, i32)> {
+            let f = a.offsets_get?;
+            a.offsets_set?;
+            let mut o = ClockOffset::new(clock, 0);
+            let r = unsafe { f(d, &mut o) };
+            if r != SUCCESS || o.max <= o.min {
+                why.push(format!("{what} (ClockOffsets): {} ({}..{})", self.code(r), o.min, o.max));
+                return None;
+            }
+            Some((o.min, o.max, o.offset))
         };
+        let core_new = if core_old.is_none() { new("core offset", CLOCK_GRAPHICS) } else { None };
+        let mem_new = if mem_old.is_none() { new("memory offset", CLOCK_MEM) } else { None };
         let (mut lo, mut hi) = (0u32, 0u32);
         let constraints = a.power_range.and_then(|f| (unsafe { f(d, &mut lo, &mut hi) } == SUCCESS && hi > lo).then_some((lo, hi)));
         let power = match (constraints, self.one(a.power_default, d), self.one(a.power_get, d), a.power_set.is_some()) {
             (Some((lo, hi)), Some(def), Some(cur), true) if def > 0 => Some((lo, hi, def, cur)),
             _ => None,
         };
+        if let Some((_, hi, def, _)) = power
+            && hi <= def
+        {
+            why.push(format!("power limit: the card's maximum is its default ({} W), it can only be lowered", def / 1000));
+        }
         TuneCaps {
             power,
-            core: offset(range(a.gpc_range), a.gpc_offset, a.gpc_set.is_some()),
-            mem: offset(range(a.mem_range), a.mem_offset, a.mem_set.is_some()),
+            core: core_old.or(core_new),
+            mem: mem_old.or(mem_new),
+            core_new_api: core_new.is_some(),
+            mem_new_api: mem_new.is_some(),
+            why,
         }
     }
 
@@ -399,12 +471,36 @@ impl Nvml {
         self.check("power limit", unsafe { f(g.dev, mw) })
     }
 
-    pub fn set_core_offset(&self, g: &Gpu, mhz: i32) -> Result<(), String> {
+    /// What NVML answered, in words with the code.
+    fn code(&self, r: Ret) -> String {
+        match r {
+            SUCCESS => "OK".into(),
+            Ret::MAX => "missing".into(),
+            3 => "not supported (3)".into(),
+            4 => "no permission (4)".into(),
+            r => format!("{} ({r})", self.error(r)),
+        }
+    }
+
+    /// Through `nvmlDeviceSetClockOffsets` (P0).
+    fn set_offset_new(&self, g: &Gpu, what: &str, clock: u32, mhz: i32) -> Result<(), String> {
+        let f = self.api.offsets_set.ok_or_else(|| format!("{what}: missing in this driver's NVML"))?;
+        let mut o = ClockOffset::new(clock, mhz);
+        self.check(what, unsafe { f(g.dev, &mut o) })
+    }
+
+    pub fn set_core_offset(&self, g: &Gpu, mhz: i32, new_api: bool) -> Result<(), String> {
+        if new_api {
+            return self.set_offset_new(g, "core clock offset", CLOCK_GRAPHICS, mhz);
+        }
         let f = self.api.gpc_set.ok_or("core clock offset: missing in this driver's NVML")?;
         self.check("core clock offset", unsafe { f(g.dev, mhz) })
     }
 
-    pub fn set_mem_offset(&self, g: &Gpu, mhz: i32) -> Result<(), String> {
+    pub fn set_mem_offset(&self, g: &Gpu, mhz: i32, new_api: bool) -> Result<(), String> {
+        if new_api {
+            return self.set_offset_new(g, "memory clock offset", CLOCK_MEM, mhz);
+        }
         let f = self.api.mem_set.ok_or("memory clock offset: missing in this driver's NVML")?;
         self.check("memory clock offset", unsafe { f(g.dev, mhz) })
     }
@@ -456,6 +552,7 @@ mod tests {
     fn pci_info_layout() {
         // nvmlPciInfo_t: 16-byte legacy bus id, five u32, 32-byte bus id.
         assert_eq!(size_of::<PciInfo>(), 16 + 5 * 4 + 32);
+        assert_eq!(ClockOffset::new(0, 0).version, 24 | (1 << 24));
         assert_eq!(std::mem::offset_of!(PciInfo, pci_device_id), 16 + 12);
     }
 }

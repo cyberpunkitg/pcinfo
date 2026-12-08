@@ -86,7 +86,14 @@ pub fn tune_text(t: &nvml::TuneCaps) -> String {
     if let Some((lo, hi, cur)) = t.mem {
         parts.push(format!("memory offset {lo:+}…{hi:+} MHz (now {cur:+})"));
     }
-    if parts.is_empty() { "nothing adjustable (common on laptops)".into() } else { parts.join("; ") }
+    let mut s = if parts.is_empty() { "nothing adjustable (common on laptops)".to_string() } else { parts.join("; ") };
+    if t.core_new_api || t.mem_new_api {
+        s += " (offsets through nvmlDeviceSetClockOffsets)";
+    }
+    if !t.why.is_empty() {
+        s += &format!(" [driver: {}]", t.why.join("; "));
+    }
+    s
 }
 
 /// Power limit in % of the default from mW.
@@ -119,7 +126,9 @@ pub fn caps_from(gpu: &str, t: &nvml::TuneCaps) -> Caps {
         params.push(Param { knob: Knob::VramOffset, min: lo, max: hi, step: 1, current: cur, default: Some(0), offset: true });
     }
     let at_factory = Some(t.core.is_none_or(|c| c.2 == 0) && t.mem.is_none_or(|m| m.2 == 0) && t.power.is_none_or(|p| p.3 == p.2));
-    Caps { gpu: gpu.to_string(), at_factory, params, timing: None, fan: None, state: None, old_gfx_interface: false }
+    let note = (!t.why.is_empty() && (t.core.is_none() || t.mem.is_none() || t.power.is_some_and(|p| p.1 <= p.2)))
+        .then(|| format!("What the NVIDIA driver allows on this GPU: {}.", t.why.join("; ")));
+    Caps { gpu: gpu.to_string(), at_factory, params, timing: None, fan: None, state: None, old_gfx_interface: false, note }
 }
 
 /// Tuning through NVML: power limit and the core and memory clock offsets. None of it
@@ -179,10 +188,10 @@ impl GpuTuner for NvmlTuner {
             result = result.and_then(|_| n.set_power_limit(&g, power_mw(v(Knob::PowerLimit), (lo, hi, def))));
         }
         if t.core.is_some() {
-            result = result.and_then(|_| n.set_core_offset(&g, v(Knob::CoreOffset)));
+            result = result.and_then(|_| n.set_core_offset(&g, v(Knob::CoreOffset), t.core_new_api));
         }
         if t.mem.is_some() {
-            result = result.and_then(|_| n.set_mem_offset(&g, v(Knob::VramOffset)));
+            result = result.and_then(|_| n.set_mem_offset(&g, v(Knob::VramOffset), t.mem_new_api));
         }
         if let Err(e) = result {
             // Half a preset is worse than none.
@@ -197,12 +206,12 @@ impl GpuTuner for NvmlTuner {
         let t = n.tune_caps(&g);
         let mut errors = Vec::new();
         if t.core.is_some_and(|c| c.2 != 0)
-            && let Err(e) = n.set_core_offset(&g, 0)
+            && let Err(e) = n.set_core_offset(&g, 0, t.core_new_api)
         {
             errors.push(e);
         }
         if t.mem.is_some_and(|m| m.2 != 0)
-            && let Err(e) = n.set_mem_offset(&g, 0)
+            && let Err(e) = n.set_mem_offset(&g, 0, t.mem_new_api)
         {
             errors.push(e);
         }
@@ -296,7 +305,7 @@ mod tests {
 
     /// Ranges like a desktop RTX card's (power 150–300 W around 250 W).
     fn desktop() -> nvml::TuneCaps {
-        nvml::TuneCaps { power: Some((150_000, 300_000, 250_000, 250_000)), core: Some((-1000, 1000, 0)), mem: Some((-1000, 3000, 0)) }
+        nvml::TuneCaps { power: Some((150_000, 300_000, 250_000, 250_000)), core: Some((-1000, 1000, 0)), mem: Some((-1000, 3000, 0)), ..Default::default() }
     }
 
     #[test]
@@ -321,7 +330,23 @@ mod tests {
 
     #[test]
     fn locked_laptop_has_nothing() {
-        let c = caps_from("x", &nvml::TuneCaps { power: Some((60_000, 60_000, 60_000, 60_000)), core: None, mem: None });
+        let c = caps_from("x", &nvml::TuneCaps { power: Some((60_000, 60_000, 60_000, 60_000)), core: None, mem: None, ..Default::default() });
         assert!(c.params.is_empty());
+    }
+
+    /// An RTX 3070 whose power limit only goes down and whose driver gives no offset
+    /// range: the power knob stays, and the tab says why the clocks are missing.
+    #[test]
+    fn says_why_offsets_are_missing() {
+        let t = nvml::TuneCaps {
+            power: Some((83_000, 220_000, 220_000, 220_000)),
+            why: vec!["core offset range: not supported (3) (0..0)".into()],
+            ..Default::default()
+        };
+        let c = caps_from("x", &t);
+        assert_eq!(c.params.len(), 1);
+        assert_eq!((c.params[0].min, c.params[0].max), (-62, 0));
+        assert!(c.note.as_deref().is_some_and(|n| n.contains("not supported (3)")));
+        assert!(tune_text(&t).contains("[driver: core offset range"));
     }
 }

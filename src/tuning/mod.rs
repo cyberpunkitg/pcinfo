@@ -148,6 +148,8 @@ pub struct Caps {
     pub state: Option<(String, bool)>,
     /// Core clock/voltage tuning exists but through the older interface PC Info does not write.
     pub old_gfx_interface: bool,
+    /// Why some knobs are missing, in the driver's words.
+    pub note: Option<String>,
 }
 
 pub fn timing_name(v: i32) -> &'static str {
@@ -231,6 +233,7 @@ impl Caps {
             fan,
             state: crate::tuning_log::describe(kv),
             old_gfx_interface: on("gfx", "supported") && !gfx_new,
+            note: None,
         })
     }
 
