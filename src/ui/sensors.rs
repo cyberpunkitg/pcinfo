@@ -104,6 +104,24 @@ impl SensorsUi {
         let l = Lookup::new(&sensors);
 
         self.toolbar(ui, store, interval);
+        // What holds performance back right now.
+        let lim = crate::sensors::limiter::verdict(&all);
+        ui.horizontal_wrapped(|ui| {
+            ui.label(RichText::new("Limited by:").strong());
+            match &lim {
+                Some(v) if v.warn => {
+                    ui.colored_label(ui.visuals().warn_fg_color, &v.text);
+                }
+                Some(v) => {
+                    ui.label(&v.text);
+                }
+                None => {
+                    ui.label(RichText::new("nothing: the PC is not under heavy load").weak());
+                }
+            }
+        })
+        .response
+        .on_hover_text("From the sensors: CPU power and current limits (PPT, TDC, EDC) and temperature limit, GPU power limit and temperature, and whether the GPU waits for the CPU (one CPU thread near 100 % while the GPU is not fully busy).");
         for n in &notes {
             ui.label(RichText::new(n).italics().weak());
         }

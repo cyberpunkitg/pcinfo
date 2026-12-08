@@ -9,6 +9,7 @@ pub mod csvlog;
 pub mod intel;
 mod nvidia;
 mod pdh;
+pub mod limiter;
 pub mod ping;
 pub mod smu;
 pub mod spd;

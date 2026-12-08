@@ -40,6 +40,9 @@ pub struct Session {
     /// driver reports ("Stock", "Custom: -50 mV, power limit +10%").
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub tuning: Option<String>,
+    /// What held performance back most of the time (see `sensors::limiter`), with its share.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub limited_by: Option<(String, f64)>,
 }
 
 /// The GPU tuning right now in a few words (asks the driver: call off the UI thread).
@@ -149,6 +152,8 @@ struct Live {
     cpu: Option<f64>,
     gpu: Option<f64>,
     tuning: std::sync::Arc<Mutex<Option<String>>>,
+    /// Samples per limiter verdict text kind ("" = none), while the game drew.
+    limits: std::collections::HashMap<&'static str, u32>,
 }
 
 impl Live {
@@ -165,8 +170,26 @@ impl Live {
                 max_cpu_temp: self.cpu,
                 max_gpu_temp: self.gpu,
                 tuning: self.tuning.lock().unwrap_or_else(|e| e.into_inner()).clone(),
+                limited_by: {
+                    let total: u32 = self.limits.values().sum();
+                    self.limits.iter().max_by_key(|(_, n)| **n).filter(|(k, _)| !k.is_empty()).map(|(k, n)| (limit_label(k).to_string(), *n as f64 / total.max(1) as f64 * 100.0))
+                },
             });
         }
+    }
+}
+
+fn limit_label(kind: &str) -> &str {
+    match kind {
+        "gpu-bound" => "GPU (normal)",
+        "cpu-bound" => "CPU",
+        "cpu-ppt" => "CPU power limit",
+        "cpu-tdc" => "CPU current limit (TDC)",
+        "cpu-edc" => "CPU current limit (EDC)",
+        "cpu-temp" => "CPU temperature",
+        "gpu-power" => "GPU power limit",
+        "gpu-temp" => "GPU temperature",
+        k => k,
     }
 }
 
@@ -218,6 +241,7 @@ impl Recorder {
                 cpu: None,
                 gpu: None,
                 tuning,
+                limits: Default::default(),
             });
         }
         let Some(c) = self.cur.as_mut() else { return };
@@ -233,6 +257,7 @@ impl Recorder {
             c.last_draw = Instant::now();
             keep_max(&mut c.cpu, max_of(snap, "cpu.temp"));
             keep_max(&mut c.gpu, max_of(snap, "gpu.*.temp"));
+            *c.limits.entry(crate::sensors::limiter::verdict(snap).map_or("", |v| v.kind)).or_default() += 1;
         } else if c.last_draw.elapsed().as_secs() >= IDLE_SECS {
             self.stop();
         }

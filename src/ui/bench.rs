@@ -444,8 +444,8 @@ fn game_sessions(ui: &mut Ui) {
             });
             ui.add_space(6.0);
         }
-        egui::Grid::new("game-sessions-grid").striped(true).num_columns(9).spacing([14.0, 4.0]).show(ui, |ui| {
-            for h in ["Started", "Game", "Played", "Avg FPS", "1 % low", "0.1 % low", "Hitches > 50 ms", "Max CPU / GPU °C", "GPU tuning"] {
+        egui::Grid::new("game-sessions-grid").striped(true).num_columns(10).spacing([14.0, 4.0]).show(ui, |ui| {
+            for h in ["Started", "Game", "Played", "Avg FPS", "1 % low", "0.1 % low", "Hitches > 50 ms", "Max CPU / GPU °C", "Limited by", "GPU tuning"] {
                 ui.label(RichText::new(h).strong());
             }
             ui.end_row();
@@ -464,6 +464,7 @@ fn game_sessions(ui: &mut Ui) {
                 ui.label(s.hitches.to_string());
                 let t = |v: Option<f64>| v.map_or("–".to_string(), |v| format!("{v:.0}"));
                 ui.label(format!("{} / {}", t(s.max_cpu_temp), t(s.max_gpu_temp)));
+                ui.label(s.limited_by.as_ref().map_or("–".to_string(), |(k, p)| format!("{k} ({p:.0} %)")));
                 ui.label(RichText::new(s.tuning.as_deref().unwrap_or("–")).weak());
                 ui.end_row();
             }

@@ -288,7 +288,11 @@ fn run(sensors: crate::sensors::Shared) {
         }
         let mut rows = {
             let s = sensors.lock().unwrap_or_else(|e| e.into_inner());
-            rows(&s.snapshot)
+            let mut r = rows(&s.snapshot);
+            if let Some(v) = crate::sensors::limiter::verdict(&s.snapshot) {
+                r.push(Row { tone: if v.warn { pcinfo_overlay::window::Tone::Warn } else { pcinfo_overlay::window::Tone::Dim }, ..Row::new("Limit", v.text) });
+            }
+            r
         };
         if game.is_some()
             && let Some(v) = VRR.lock().unwrap_or_else(|e| e.into_inner()).1.as_ref()
