@@ -225,6 +225,8 @@ pub struct App {
     export_msg: Option<(String, Option<std::path::PathBuf>)>,
     /// USB log generation the Peripherals tab was last collected at.
     usb_gen: u64,
+    /// The Nexus token as typed (settings.json keeps it DPAPI-encrypted).
+    nexus_token: String,
 }
 
 impl App {
@@ -276,6 +278,7 @@ impl App {
             applied_look: (saved.theme.clone(), !saved.background.is_empty()),
             update: Default::default(),
             background,
+            nexus_token: crate::nexus::unprotect(&saved.nexus_token),
             settings: saved,
             autostart: crate::autostart::is_on(),
             autostart_error: None,
@@ -297,6 +300,8 @@ impl App {
         crate::overlay::set_lines(app.settings.overlay_lines.clone().complete());
         load_gaming(&app.gaming, ctx.clone());
         crate::overlay::start(app.sensors.clone());
+        crate::nexus::set_config(app.nexus_config());
+        crate::nexus::start(app.sensors.clone());
         // A task left by a copy of PC Info in another folder now points here.
         std::thread::spawn(crate::autostart::sync);
         let _ = std::thread::Builder::new().name("tuning-resume".into()).spawn(crate::tuning::resume_loop);
@@ -508,6 +513,65 @@ impl App {
         });
     }
 
+    fn nexus_config(&self) -> crate::nexus::Config {
+        crate::nexus::Config {
+            enabled: self.settings.nexus_enabled,
+            hub: self.settings.nexus_hub.trim().to_string(),
+            device_id: self.settings.nexus_device_id.trim().to_string(),
+            token: self.nexus_token.trim().to_string(),
+        }
+    }
+
+    /// Settings card of the Nexus hub link: on/off, address, device ID, token, status.
+    fn nexus_card(&mut self, ui: &mut Ui) {
+        use crate::nexus::Status;
+        use theme::icon;
+        theme::card(ui, |ui| {
+            ui.label(RichText::new(format!("{} Nexus hub", icon::BROADCAST)).strong().size(16.0));
+            ui.add_space(4.0);
+            ui.label(
+                RichText::new(
+                    "Sends this PC's load, temperatures, GPU power, RAM, battery and game FPS to your Nexus hub, and lets the hub's panel \
+                     shut down, restart, sleep or lock this PC. Shutdown never closes programs by force.",
+                )
+                .weak()
+                .small(),
+            );
+            let mut apply = ui.checkbox(&mut self.settings.nexus_enabled, "Connect to the hub").changed();
+            egui::Grid::new("nexus-grid").num_columns(2).spacing([12.0, 6.0]).show(ui, |ui| {
+                ui.label("Hub address");
+                apply |= ui.add(egui::TextEdit::singleline(&mut self.settings.nexus_hub).hint_text("192.168.1.20").desired_width(280.0)).on_hover_text("The hub phone's IP; port 8765 unless you add another one").lost_focus();
+                ui.end_row();
+                ui.label("Device ID");
+                apply |= ui.add(egui::TextEdit::singleline(&mut self.settings.nexus_device_id).hint_text("gaming-pc").desired_width(280.0)).lost_focus();
+                ui.end_row();
+                ui.label("Token");
+                apply |= ui.add(egui::TextEdit::singleline(&mut self.nexus_token).password(true).hint_text("from nexus add-device").desired_width(280.0)).on_hover_text("Stored encrypted for your Windows user").lost_focus();
+                ui.end_row();
+            });
+            if apply {
+                self.settings.nexus_token = crate::nexus::protect(self.nexus_token.trim());
+                settings_write(&self.settings);
+                crate::nexus::set_config(self.nexus_config());
+            }
+            let p = theme::p();
+            let (color, text) = match crate::nexus::status() {
+                Status::Off if self.settings.nexus_enabled => (p.weak, "Fill in the hub address, device ID and token.".to_string()),
+                Status::Off => (p.weak, "Off.".to_string()),
+                Status::Connecting => (p.warn, "Connecting…".to_string()),
+                Status::Online(since) => (p.good, format!("Connected since {since}.")),
+                Status::Failed(e) => (p.warn, format!("Not connected: {e}.")),
+                Status::Refused(e) => (p.bad, format!("Refused: {e}. Check the device ID and token.")),
+            };
+            ui.label(RichText::new(text).color(color));
+            if let Some(c) = crate::nexus::last_command() {
+                ui.label(RichText::new(format!("Last command: {c}")).small().weak());
+            }
+            ui.label(RichText::new("On the hub: nexus add-device \"My PC\" --kind pc gives the device ID and token.").small().weak());
+            ui.ctx().request_repaint_after(std::time::Duration::from_secs(1));
+        });
+    }
+
     fn settings_page(&mut self, ui: &mut Ui) {
         use theme::icon;
         smooth::vertical(ui, "settings-page", false, |ui| {
@@ -663,6 +727,8 @@ impl App {
                         settings_write(&self.settings);
                     }
             });
+            ui.add_space(8.0);
+            self.nexus_card(ui);
             ui.add_space(8.0);
             theme::card(ui, |ui| {
                 ui.label(RichText::new(format!("{} Game overlay", icon::GAME_CONTROLLER)).strong().size(16.0));
@@ -1358,6 +1424,15 @@ pub struct Settings {
     /// When it last looked (Unix seconds).
     #[serde(default)]
     pub update_last: i64,
+    /// Nexus hub link (`nexus.rs`): on/off, hub address, device ID and token (DPAPI, hex).
+    #[serde(default)]
+    pub nexus_enabled: bool,
+    #[serde(default)]
+    pub nexus_hub: String,
+    #[serde(default)]
+    pub nexus_device_id: String,
+    #[serde(default)]
+    pub nexus_token: String,
 }
 
 
@@ -1390,7 +1465,7 @@ fn yes() -> bool {
 
 impl Default for Settings {
     fn default() -> Settings {
-        Settings { close_to_tray: true, start_as_admin: true, overlay_hotkey: default_hotkey(), overlay_refresh_ms: default_refresh(), record_sessions: false, overlay_corner: 0, overlay_pos: None, overlay_scale: 1.0, nav_collapsed: false, theme: default_theme(), background: String::new(), background_dim: default_dim(), overlay_lines: Default::default(), update_check: true, update_last: 0 }
+        Settings { close_to_tray: true, start_as_admin: true, overlay_hotkey: default_hotkey(), overlay_refresh_ms: default_refresh(), record_sessions: false, overlay_corner: 0, overlay_pos: None, overlay_scale: 1.0, nav_collapsed: false, theme: default_theme(), background: String::new(), background_dim: default_dim(), overlay_lines: Default::default(), update_check: true, update_last: 0, nexus_enabled: false, nexus_hub: String::new(), nexus_device_id: String::new(), nexus_token: String::new() }
     }
 }
 

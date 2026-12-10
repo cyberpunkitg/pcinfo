@@ -708,3 +708,27 @@ License Agreement: использование «только на платфор
   to `.exe.old`, the new one put in place and started with `--after-update <pid>`; it
   waits for the old process and deletes `.exe.old`. Copies from before 0.1.16 have no
   updater, so 0.1.16 has to be installed by hand once.
+
+## 37. Nexus hub link (unreleased)
+
+PC Info is the Windows agent of Nexus, the home hub at `C:\dev\nexus` (Galaxy A32 in
+Termux, protocol in `nexus/PROTOCOL.md`).
+- **Link** (`nexus.rs`): one thread, blocking `tungstenite` 0.30 (no TLS, plain `ws://` in
+  the home network), `Authorization: Bearer <token>`, `hello` (computer name, kind
+  pc/laptop by battery, OS from the registry with the Windows 11 fix, CPU/GPU/RAM),
+  then `telemetry` every `welcome.telemetry_interval` (2..10 s) from the sensor snapshot:
+  `cpu.load`, `cpu.temp`, the test GPU's load/temp/power, `mem.*`, `battery.0.*`, uptime.
+  Reconnects with backoff 1..30 s; a refused token waits for new settings.
+- **FPS / in game**: the overlay thread keeps the frame trace while the link is on and
+  reports the followed game's FPS only while that game is in front and fills its
+  monitor (`fills_monitor`), so a browser drawing frames is not "in game". A failed trace
+  start (no admin) is retried every 30 s, not every pass.
+- **Commands**: own allowlist (shutdown, restart, sleep, lock, cancel_shutdown). Answer
+  first, then act. Shutdown/restart: `InitiateSystemShutdownExW` with `SeShutdownPrivilege`,
+  apps never forced closed (`shutdown /t N` would imply `/f`); cancel: `AbortSystemShutdownW`;
+  lock: `LockWorkStation`; sleep: `SetSuspendState`. `PCINFO_NEXUS_DRY=1` answers without
+  acting (testing against a hub).
+- **Settings → Nexus hub**: on/off, hub address (IP, `host:port` or URL), device ID, token.
+  The token is stored with DPAPI (hex) in `settings.json`.
+- Verified against a local hub: hello, live telemetry, history, dry-run commands, reconnect
+  after a hub restart, real `AbortSystemShutdownW` with nothing pending.
