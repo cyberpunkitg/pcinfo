@@ -13,7 +13,6 @@ mod fps_log;
 mod hw;
 mod latency;
 mod model;
-mod nexus;
 mod nvapi;
 mod nvml;
 mod overlay;

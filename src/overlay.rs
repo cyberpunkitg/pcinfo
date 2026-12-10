@@ -18,7 +18,7 @@ use std::sync::{Mutex, OnceLock};
 use std::time::{Duration, Instant};
 use windows::Win32::Foundation::{HWND, RECT};
 use windows::Win32::Graphics::Gdi::{GetMonitorInfoW, MONITOR_DEFAULTTONEAREST, MONITORINFO, MONITORINFOEXW, MonitorFromWindow};
-use windows::Win32::UI::WindowsAndMessaging::{GetClientRect, GetForegroundWindow, GetWindowRect, GetWindowThreadProcessId};
+use windows::Win32::UI::WindowsAndMessaging::{GetClientRect, GetForegroundWindow, GetWindowThreadProcessId};
 
 static ON: AtomicBool = AtomicBool::new(false);
 /// Layout chosen in the side panel, applied by the overlay thread.
@@ -186,19 +186,6 @@ fn foreground() -> Option<(HWND, u32, (i32, i32))> {
     }
 }
 
-/// Whether a window covers the whole monitor it is on (exclusive or borderless fullscreen).
-fn fills_monitor(w: HWND) -> bool {
-    unsafe {
-        let mut r = RECT::default();
-        let mut mi = MONITORINFO { cbSize: size_of::<MONITORINFO>() as u32, ..Default::default() };
-        if GetWindowRect(w, &mut r).is_err() || !GetMonitorInfoW(MonitorFromWindow(w, MONITOR_DEFAULTTONEAREST), &mut mi).as_bool() {
-            return false;
-        }
-        let m = mi.rcMonitor;
-        r.left <= m.left && r.top <= m.top && r.right >= m.right && r.bottom >= m.bottom
-    }
-}
-
 /// The GDI name (`\\.\DISPLAY1`) of the monitor a window is on.
 fn monitor_of(w: HWND) -> Option<String> {
     unsafe {
@@ -280,7 +267,6 @@ fn run(sensors: crate::sensors::Shared) {
         Err(e) => return set_error(Some(e)),
     };
     let mut tracing: Option<Frames> = None;
-    let mut trace_failed: Option<Instant> = None;
     let mut shown = false;
     // The game: the last foreground program that drew frames (switching to PC Info or the
     // desktop keeps it).
@@ -304,32 +290,23 @@ fn run(sensors: crate::sensors::Shared) {
             overlay.show(false);
             shown = false;
         }
-        // Hidden, not recording game sessions and no Nexus link: no trace at all.
-        if !on && !crate::fps_log::recording() && !crate::nexus::wants_frames() {
+        // Hidden and not recording game sessions: no trace at all.
+        if !on && !crate::fps_log::recording() {
             crate::fps_log::recorder().lock().unwrap_or_else(|e| e.into_inner()).stop();
             tracing = None;
             std::thread::sleep(Duration::from_millis(200));
             continue;
         }
-        // Without the overlay on screen a failed start (no administrator rights) is
-        // retried every 30 s, not on every pass.
-        if tracing.is_none() && (on || trace_failed.is_none_or(|t| t.elapsed() >= Duration::from_secs(30))) {
+        if tracing.is_none() {
             match frames::start() {
                 Ok(f) => {
                     tracing = Some(f);
-                    trace_failed = None;
                     set_error(None);
                 }
-                Err(e) => {
-                    trace_failed = Some(Instant::now());
-                    set_error(Some(format!("frame rates are not available: {e}")));
-                }
+                Err(e) => set_error(Some(format!("frame rates are not available: {e}"))),
             }
         }
         let mut frames = None;
-        // The game is in front and fills its monitor (fullscreen or borderless): what Nexus
-        // reports as "in game", so a browser or chat window drawing frames does not count.
-        let mut game_fullscreen = false;
         if let Some((hwnd, pid, size)) = foreground() {
             let is_game = game.is_some_and(|g| g.0 == pid);
             if !is_game {
@@ -337,7 +314,6 @@ fn run(sensors: crate::sensors::Shared) {
             }
             if is_game || frames.is_some() {
                 game = Some((pid, size));
-                game_fullscreen = fills_monitor(hwnd);
                 // The game's monitor, for the VRR thread.
                 if let Some(gdi) = monitor_of(hwnd) {
                     let mut slot = VRR.lock().unwrap_or_else(|e| e.into_inner());
@@ -350,7 +326,6 @@ fn run(sensors: crate::sensors::Shared) {
         if frames.is_none() {
             frames = game.and_then(|(pid, _)| tracing.as_ref()?.stats(pid));
         }
-        crate::nexus::set_game_fps(frames.as_ref().filter(|_| game_fullscreen).map(|f| f.fps));
         if names.len() > 64 {
             names.clear();
         }
