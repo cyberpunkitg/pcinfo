@@ -709,7 +709,7 @@ License Agreement: использование «только на платфор
   waits for the old process and deletes `.exe.old`. Copies from before 0.1.16 have no
   updater, so 0.1.16 has to be installed by hand once.
 
-## 37. Nexus hub link (unreleased)
+## 37. Nexus hub link (0.1.17)
 
 PC Info is the Windows agent of Nexus, the home hub at `C:\dev\nexus` (Galaxy A32 in
 Termux, protocol in `nexus/PROTOCOL.md`).
