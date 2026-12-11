@@ -8,6 +8,7 @@
 //! overlay is not visible (borderless / windowed is).
 
 use crate::frames::Stats;
+use crate::graph::{COLS, Mode, Plot};
 use std::sync::atomic::{AtomicBool, AtomicIsize, Ordering};
 use std::sync::{Arc, Mutex};
 use windows::Win32::Foundation::*;
@@ -50,8 +51,8 @@ pub struct Data {
     pub rows: Vec<Row>,
     /// The last line, dimmed: the game's process and resolution.
     pub footer: String,
-    /// Leave out the frame time chart.
-    pub hide_chart: bool,
+    /// The frame time / frame rate graph, None when turned off.
+    pub graph: Option<Plot>,
 }
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug, Default)]
@@ -217,6 +218,16 @@ impl Overlay {
     /// Move mode: the panel stops letting clicks through and can be dragged with the mouse.
     pub fn set_move_mode(&self, on: bool) {
         self.post(WM_MOVEMODE, on as usize);
+    }
+
+    /// A new graph only (between the slower updates of the numbers); redraws if it moved.
+    pub fn update_graph(&self, g: Option<Plot>) {
+        let mut d = self.shared.data.lock().unwrap_or_else(|e| e.into_inner());
+        if d.graph != g {
+            d.graph = g;
+            drop(d);
+            self.post(WM_REDRAW, 0);
+        }
     }
 
     pub fn set_config(&self, c: Config) {
@@ -522,7 +533,7 @@ fn paint_with(data: &Data, cfg: &Config, fonts: &Fonts, canvas: &mut Option<Canv
         (s(14) + longest + s(14)).max(s(280))
     };
     let row_h = s(19);
-    let chart_h = if data.hide_chart { 0 } else { s(36 + 8) };
+    let chart_h = data.graph.as_ref().map_or(0, |g| s(g.height + 8));
     let height = s(8 + 48 + 6) + chart_h + row_h * data.rows.len() as i32 + s(22);
     let accent = cfg.accent;
     if canvas.as_ref().is_none_or(|c| c.w != width || c.h != height) {
@@ -560,38 +571,23 @@ fn paint_with(data: &Data, cfg: &Config, fonts: &Fonts, canvas: &mut Option<Canv
             text(c.dc, small, s(60), s(14), DIM, "waiting for the game's frames");
         }
     }
-    // Frame time chart: one bar per frame, newest on the right. The scale follows the
-    // frame times (steady frames fill about half), hitches (twice the usual) are red.
-    let (gx, gy, gw, gh) = (x0, s(56), width - x0 - s(10), if data.hide_chart { 0 } else { s(36) });
-    if !data.hide_chart {
-        c.rect(gx, gy, gw, gh, PANEL);
-    }
-    if let Some(f) = data.frames.as_ref().filter(|_| !data.hide_chart) {
-        let hist = &f.history_ms;
-        let mut sorted = hist.clone();
-        sorted.sort_by(|a, b| a.partial_cmp(b).unwrap_or(std::cmp::Ordering::Equal));
-        let usual = sorted.get(sorted.len() / 2).copied().unwrap_or(16.7).max(0.5);
-        let top = hist.iter().copied().fold(usual * 2.0, f32::max) * 1.1;
-        let n = hist.len().min(gw as usize);
-        let cw = c.w;
-        let px = c.px();
-        for (i, &ms) in hist[hist.len() - n..].iter().enumerate() {
-            let x = gx + gw - n as i32 + i as i32;
-            let bar = ((ms / top) * gh as f32).round().clamp(1.0, gh as f32) as i32;
-            let rgb = if ms > usual * 2.0 { BAD } else { accent };
-            for y in gy + gh - bar..gy + gh {
-                px[(y * cw + x) as usize] = rgb;
-            }
-        }
+    let gy = s(56);
+    let gh = data.graph.as_ref().map_or(0, |g| s(g.height));
+    if let Some(g) = &data.graph {
+        draw_graph(c, fonts, g, accent, (x0, gy, width - x0 - s(10), gh));
     }
     // Sensor rows.
-    let mut y = if data.hide_chart { gy } else { gy + gh + s(8) };
+    let mut y = if data.graph.is_none() { gy } else { gy + gh + s(8) };
     for r in &data.rows {
         text(c.dc, bold, x0, y, accent, &r.label);
         text(c.dc, small, x0 + s(44), y, tone_color(r.tone), &r.value);
         y += row_h;
     }
     text(c.dc, small, x0, y + s(2), DIM, &data.footer);
+    // Let GDI finish its drawing before the pixels are touched directly.
+    unsafe {
+        let _ = GdiFlush();
+    }
     // GDI leaves alpha at 0: give every pixel the panel's opacity (text fully opaque),
     // round the corners, and premultiply as UpdateLayeredWindow wants.
     let radius = s(8) as f32;
@@ -629,6 +625,98 @@ fn paint_with(data: &Data, cfg: &Config, fonts: &Fonts, canvas: &mut Option<Canv
         }
     }
     true
+}
+
+/// The graph in `(x, y, w, h)`: the curve on the left, the now / min / max labels on the
+/// right. The curve is one polyline over the columns that have frames, and stutters one
+/// polypolyline drawn over it in red: two GDI calls, whatever the window length.
+fn draw_graph(c: &mut Canvas, fonts: &Fonts, g: &Plot, accent: u32, (x, y, w, h): (i32, i32, i32, i32)) {
+    let k = fonts.scale;
+    let s = |v: i32| (v as f32 * k).round() as i32;
+    let label_w = s(60);
+    let gw = (w - label_w - s(6)).max(COLS as i32 / 4);
+    c.rect(x, y, gw, h, PANEL);
+    let top = g.top.max(1e-3);
+    let ypos = |v: f32| y + h - 1 - ((v / top).clamp(0.0, 1.0) * (h - 1) as f32).round() as i32;
+    let xpos = |i: usize| x + (i as i32 * (gw - 1)) / (COLS as i32 - 1);
+    // Target: a dotted line at the monitor's refresh rate, if it fits the scale.
+    if let Some(t) = g.target.filter(|&t| t > 0.0 && t < top) {
+        let ty = ypos(t);
+        let (cw, rgb) = (c.w, GOOD);
+        let px = c.px();
+        for xx in (x..x + gw).filter(|xx| (xx - x) % 6 < 3) {
+            px[(ty * cw + xx) as usize] = rgb;
+        }
+    }
+    // The columns with frames are one run (frames cover the time between them).
+    let first = g.cols.iter().position(|&v| v >= 0.0);
+    let last = g.cols.iter().rposition(|&v| v >= 0.0);
+    if let (Some(a), Some(b)) = (first, last) {
+        let mut pts = [POINT::default(); COLS];
+        for i in a..=b {
+            pts[i] = POINT { x: xpos(i), y: ypos(g.cols[i].max(0.0)) };
+        }
+        let width = ((1.5 * k).round() as i32).max(1);
+        unsafe {
+            let pen = CreatePen(PS_SOLID, width, colorref(accent));
+            let old = SelectObject(c.dc, pen.into());
+            let _ = Polyline(c.dc, &pts[a..=b]);
+            // Each run of stutter columns, with one point either side so it joins the curve.
+            let mut runs = [POINT::default(); COLS * 2];
+            let mut counts = [0u32; COLS];
+            let (mut n_pts, mut n_runs) = (0usize, 0usize);
+            let mut i = a;
+            while i <= b {
+                if !g.stutter[i] {
+                    i += 1;
+                    continue;
+                }
+                let start = i.saturating_sub(1).max(a);
+                while i <= b && g.stutter[i] {
+                    i += 1;
+                }
+                let end = i.min(b);
+                for p in &pts[start..=end] {
+                    runs[n_pts] = *p;
+                    n_pts += 1;
+                }
+                counts[n_runs] = (end - start + 1) as u32;
+                n_runs += 1;
+            }
+            if n_runs > 0 {
+                let red = CreatePen(PS_SOLID, width + 1, colorref(BAD));
+                SelectObject(c.dc, red.into());
+                let _ = PolyPolyline(c.dc, runs.as_ptr(), &counts[..n_runs]);
+                SelectObject(c.dc, pen.into());
+                let _ = DeleteObject(red.into());
+            }
+            SelectObject(c.dc, old);
+            let _ = DeleteObject(pen.into());
+        }
+    }
+    // Labels: now (large), lowest and highest in the window.
+    let lx = x + gw + s(6);
+    let (fmt, unit): (fn(f32) -> String, &str) = match g.mode {
+        Mode::Frametime => (|v| format!("{v:.1}"), "ms"),
+        Mode::Fps => (|v| format!("{v:.0}"), "fps"),
+    };
+    let step = (h / 3).max(s(13));
+    match g.now {
+        Some(now) => {
+            text(c.dc, fonts.bold, lx, y, TEXT, &format!("{} {unit}", fmt(now)));
+            // The worse end gets red when it is a stutter: the max frame time, the min frame rate.
+            let (lo_rgb, hi_rgb) = match (g.mode, g.worst_stutter) {
+                (Mode::Frametime, true) => (DIM, BAD),
+                (Mode::Fps, true) => (BAD, DIM),
+                _ => (DIM, DIM),
+            };
+            text(c.dc, fonts.small, lx, y + step, lo_rgb, &format!("min {}", fmt(g.min)));
+            text(c.dc, fonts.small, lx, y + 2 * step, hi_rgb, &format!("max {}", fmt(g.max)));
+        }
+        None => {
+            text(c.dc, fonts.bold, lx, y, DIM, &format!("— {unit}"));
+        }
+    }
 }
 
 fn place(hwnd: HWND, c: &Canvas, cfg: &Config, mon: HMONITOR) {
@@ -738,10 +826,11 @@ mod tests {
     /// Draws a sample panel; with PCINFO_OVERLAY_PNG=<file> it is kept for a look.
     #[test]
     fn paints_a_sample_panel() {
-        let mut hist: Vec<f32> = (0..240).map(|i| 6.9 + ((i * 7) % 5) as f32 * 0.3).collect();
-        hist[180] = 24.0;
+        let (mut g, end) = crate::graph::tests::sample(144.0, 12.0, 8.0, 40.0);
+        let now = end + 2_000_000;
+        let plot = g.plot(now, 10_000_000.0, 10.0, Mode::Frametime, Some(144.0), 64);
         let data = Data {
-            frames: Some(Stats { fps: 144.0, avg_fps: 141.3, low1_fps: 98.0, frametime_ms: 6.9, history_ms: hist }),
+            frames: Some(Stats { fps: 144.0, avg_fps: 141.3, low1_fps: 98.0, frametime_ms: 6.9 }),
             rows: vec![
                 Row::new("GPU", "61 °C · hot 74 °C · 248 W · 97 % · 6.1 / 16 GB".into()),
                 Row::new("CPU", "68 °C · 88 W · 34 %".into()),
@@ -749,7 +838,7 @@ mod tests {
                 Row { tone: Tone::Good, ..Row::new("Sync", "FreeSync on · 48–180 Hz · in range".into()) },
             ],
             footer: "FortniteClient-Win64-Shipping.exe · 2560×1440".into(),
-            hide_chart: false,
+            graph: plot,
         };
         for h in HOTKEYS {
             assert!(parse_hotkey(h).is_some(), "{h}");
@@ -757,7 +846,9 @@ mod tests {
         assert_eq!(parse_hotkey("Ctrl+Alt+F12").map(|x| x.1), Some(0x7B));
         let path = std::env::var("PCINFO_OVERLAY_PNG").map(std::path::PathBuf::from).unwrap_or_else(|_| std::env::temp_dir().join("pcinfo-overlay-test.png"));
         save_png(&data, &Config::default(), &path).unwrap();
-        save_png(&Data { frames: None, ..data }, &Config::default(), &path.with_extension("empty.png")).unwrap();
+        let fps = Data { graph: g.plot(now, 10_000_000.0, 10.0, Mode::Fps, Some(144.0), 40), ..data.clone() };
+        save_png(&fps, &Config::default(), &path.with_extension("fps.png")).unwrap();
+        save_png(&Data { frames: None, graph: Some(Plot::empty(Mode::Frametime, 40)), ..data }, &Config::default(), &path.with_extension("empty.png")).unwrap();
         assert!(std::fs::metadata(&path).unwrap().len() > 1000);
     }
 }

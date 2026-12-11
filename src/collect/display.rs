@@ -330,6 +330,13 @@ pub fn vrr_of(gdi: &str) -> Option<VrrNow> {
     Some(VrrNow { name: v.name, supported: v.supported, enabled: v.enabled, range })
 }
 
+/// The refresh rate Windows runs the monitor `gdi` (`\\.\DISPLAY1`) at, as the Display tab
+/// shows it: the signal's exact rate, else the mode's. For the overlay graph's target line.
+pub fn refresh_hz_of(gdi: &str) -> Option<f64> {
+    let d = displays_win::displays().into_iter().find(|d| d.gdi.eq_ignore_ascii_case(gdi))?;
+    Some(d.signal.as_ref().map(|x| x.v_hz).filter(|&v| v > 0.0).unwrap_or(d.refresh_hz)).filter(|&v| v > 0.0)
+}
+
 /// The VRR range and where it comes from.
 fn vrr_range(edid: Option<&Edid>, freesync: bool) -> (Option<(u32, u32)>, &'static str) {
     let Some(x) = edid else { return (None, "") };

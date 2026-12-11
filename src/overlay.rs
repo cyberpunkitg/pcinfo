@@ -11,6 +11,7 @@
 
 use crate::collect::display::VrrNow;
 use pcinfo_overlay::frames::{self, Frames, Stats};
+use pcinfo_overlay::graph::{FrameGraph, Mode, Plot};
 use pcinfo_overlay::window::{Data, Overlay, Row, Tone};
 use std::collections::HashMap;
 use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
@@ -34,8 +35,35 @@ pub struct Lines {
     pub gpu: [bool; 5],
     /// CPU parts: temperature, power, load.
     pub cpu: [bool; 3],
+    /// Versions before the graph settings saved only "chart on/off": read once, then the
+    /// graph mode replaces it (never written again).
+    #[serde(skip_serializing)]
     pub chart: bool,
+    /// The graph under the frame rate.
+    pub graph: GraphMode,
+    /// Graph size: 0 S, 1 M, 2 L.
+    pub graph_size: u8,
+    /// Seconds the graph shows, one of [`GRAPH_SECS`].
+    pub graph_secs: u32,
 }
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Default, serde::Serialize, serde::Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum GraphMode {
+    Off,
+    #[default]
+    Frametime,
+    Fps,
+}
+
+pub const GRAPH_MODES: [(GraphMode, &str); 3] = [(GraphMode::Off, "Off"), (GraphMode::Frametime, "Frametime"), (GraphMode::Fps, "FPS graph")];
+pub const GRAPH_SIZES: [&str; 3] = ["S", "M", "L"];
+/// Graph heights (pixels at 100 %) for S, M, L.
+const GRAPH_HEIGHTS: [i32; 3] = [40, 64, 96];
+pub const GRAPH_SECS: [u32; 3] = [5, 10, 20];
+/// While a graph is shown the panel moves this often (ms): ETW delivers frames every
+/// 100 ms, faster would redraw the same picture.
+const GRAPH_TICK_MS: u64 = 100;
 
 pub const LINE_KEYS: [(&str, &str); 7] = [
     ("gpu", "GPU"),
@@ -52,13 +80,21 @@ pub const CPU_PARTS: [&str; 3] = ["temperature", "power", "load"];
 impl Default for Lines {
     fn default() -> Self {
         let on = |k: &str| !matches!(k, "clocks" | "time");
-        Lines { order: LINE_KEYS.iter().map(|(k, _)| (k.to_string(), on(k))).collect(), gpu: [true; 5], cpu: [true; 3], chart: true }
+        Lines { order: LINE_KEYS.iter().map(|(k, _)| (k.to_string(), on(k))).collect(), gpu: [true; 5], cpu: [true; 3], chart: true, graph: GraphMode::Frametime, graph_size: 0, graph_secs: 10 }
     }
 }
 
 impl Lines {
     /// Keys missing from a saved list (added in a later version) go to the end, hidden.
     pub fn complete(mut self) -> Self {
+        if !self.chart {
+            self.graph = GraphMode::Off;
+            self.chart = true;
+        }
+        self.graph_size = self.graph_size.min(2);
+        if !GRAPH_SECS.contains(&self.graph_secs) {
+            self.graph_secs = 10;
+        }
         self.order.retain(|(k, _)| LINE_KEYS.iter().any(|(x, _)| x == k));
         for (k, _) in LINE_KEYS {
             if !self.order.iter().any(|(x, _)| x == k) {
@@ -109,6 +145,8 @@ pub fn take_moved() -> Option<(f32, f32)> {
 static REFRESH_MS: AtomicU32 = AtomicU32::new(250);
 /// The game's monitor (GDI name) and what its driver said about VRR.
 static VRR: Mutex<(String, Option<VrrNow>)> = Mutex::new((String::new(), None));
+/// The game's monitor's refresh rate in mHz (0 = not known yet), for the graph's target line.
+static REFRESH_MHZ: AtomicU32 = AtomicU32::new(0);
 
 /// How often the panel refreshes (ms).
 pub fn set_refresh_ms(ms: u32) {
@@ -219,9 +257,11 @@ fn vrr_loop() {
             continue;
         }
         let v = crate::collect::display::vrr_of(&gdi);
+        let hz = crate::collect::display::refresh_hz_of(&gdi).unwrap_or(0.0);
         let mut slot = VRR.lock().unwrap_or_else(|e| e.into_inner());
         if slot.0 == gdi {
             slot.1 = v;
+            REFRESH_MHZ.store((hz * 1000.0).round() as u32, Ordering::Relaxed);
         }
         done = Some((gdi, Instant::now()));
     }
@@ -272,6 +312,11 @@ fn run(sensors: crate::sensors::Shared) {
     // desktop keeps it).
     let mut game: Option<(u32, (i32, i32))> = None;
     let mut names: HashMap<u32, String> = HashMap::new();
+    // The graph's frame history (made once) and its settings as of the last full update.
+    let mut history = FrameGraph::new();
+    let mut graph_cfg = (GraphMode::Off, 0u8, 10u32);
+    // When the numbers and rows are due again; in between only the graph moves.
+    let mut next_full = Instant::now();
     loop {
         let wanted = HOTKEY_WANTED.lock().unwrap_or_else(|e| e.into_inner()).clone();
         if let Some(h) = wanted.filter(|h| *h != hotkey) {
@@ -306,6 +351,14 @@ fn run(sensors: crate::sensors::Shared) {
                 Err(e) => set_error(Some(format!("frame rates are not available: {e}"))),
             }
         }
+        let refresh = Duration::from_millis(REFRESH_MS.load(Ordering::Relaxed) as u64);
+        if on && Instant::now() < next_full {
+            // A graph-only tick.
+            overlay.update_graph(plot(&mut history, tracing.as_ref(), game.map(|g| g.0), graph_cfg));
+            std::thread::sleep(Duration::from_millis(GRAPH_TICK_MS).min(next_full.saturating_duration_since(Instant::now())));
+            continue;
+        }
+        next_full = Instant::now() + refresh;
         let mut frames = None;
         if let Some((hwnd, pid, size)) = foreground() {
             let is_game = game.is_some_and(|g| g.0 == pid);
@@ -319,6 +372,7 @@ fn run(sensors: crate::sensors::Shared) {
                     let mut slot = VRR.lock().unwrap_or_else(|e| e.into_inner());
                     if slot.0 != gdi {
                         *slot = (gdi, None);
+                        REFRESH_MHZ.store(0, Ordering::Relaxed);
                     }
                 }
             }
@@ -339,6 +393,7 @@ fn run(sensors: crate::sensors::Shared) {
             continue;
         }
         let lines = LINES.lock().unwrap_or_else(|e| e.into_inner()).clone().unwrap_or_default();
+        graph_cfg = (lines.graph, lines.graph_size, lines.graph_secs);
         let rows = {
             let s = sensors.lock().unwrap_or_else(|e| e.into_inner());
             let mut parts = rows(&s.snapshot, &lines);
@@ -360,13 +415,34 @@ fn run(sensors: crate::sensors::Shared) {
             }
             None => format!("switch to a game ({hotkey} hides this)"),
         };
-        overlay.update(Data { frames, rows, footer, hide_chart: !lines.chart });
+        let graph = plot(&mut history, tracing.as_ref(), game.map(|g| g.0), graph_cfg);
+        overlay.update(Data { frames, rows, footer, graph });
         if !shown {
             overlay.show(true);
             shown = true;
         }
-        std::thread::sleep(Duration::from_millis(REFRESH_MS.load(Ordering::Relaxed) as u64));
+        let pause = if graph_cfg.0 == GraphMode::Off { refresh } else { Duration::from_millis(GRAPH_TICK_MS).min(refresh) };
+        std::thread::sleep(pause);
     }
+}
+
+/// The graph for the game `pid` with `(mode, size, seconds)`: takes the presents that came
+/// since the last call into `history` (no allocation) and lays out the window. None when the
+/// graph is off; an empty graph while there are no frames, so the panel keeps its size.
+fn plot(history: &mut FrameGraph, tracing: Option<&Frames>, pid: Option<u32>, (mode, size, secs): (GraphMode, u8, u32)) -> Option<Plot> {
+    let mode = match mode {
+        GraphMode::Off => return None,
+        GraphMode::Frametime => Mode::Frametime,
+        GraphMode::Fps => Mode::Fps,
+    };
+    let height = GRAPH_HEIGHTS[size.min(2) as usize];
+    let (Some(t), Some(pid)) = (tracing, pid) else { return Some(Plot::empty(mode, height)) };
+    if history.pid() != pid {
+        history.reset(pid);
+    }
+    let freq = t.each_present_after(pid, history.last_tick(), |tick| history.push(tick));
+    let hz = REFRESH_MHZ.load(Ordering::Relaxed) as f64 / 1000.0;
+    Some(history.plot(t.now_ticks(), freq, secs as f64, mode, (hz > 0.0).then_some(hz), height).unwrap_or_else(|| Plot::empty(mode, height)))
 }
 
 /// GPU (the one the tests use: the discrete one by default), CPU, RAM and clock lines,
@@ -436,7 +512,7 @@ mod tests {
     use super::*;
 
     fn stats(fps: f64) -> Stats {
-        Stats { fps, avg_fps: fps, low1_fps: fps, frametime_ms: 1000.0 / fps, history_ms: vec![] }
+        Stats { fps, avg_fps: fps, low1_fps: fps, frametime_ms: 1000.0 / fps }
     }
 
     #[test]

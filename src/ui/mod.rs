@@ -756,7 +756,26 @@ impl App {
                 theme::collapsing(ui, "Lines on the panel", "overlay-lines", false, |ui| {
                     let mut l = self.settings.overlay_lines.clone().complete();
                     let before = l.clone();
-                    ui.checkbox(&mut l.chart, "Frame time chart");
+                    ui.horizontal(|ui| {
+                        ui.label(RichText::new("Graph").small());
+                        for (m, name) in crate::overlay::GRAPH_MODES {
+                            ui.selectable_value(&mut l.graph, m, name);
+                        }
+                    });
+                    if l.graph != crate::overlay::GraphMode::Off {
+                        ui.horizontal(|ui| {
+                            ui.label(RichText::new("Size").small());
+                            for (i, name) in crate::overlay::GRAPH_SIZES.iter().enumerate() {
+                                ui.selectable_value(&mut l.graph_size, i as u8, *name);
+                            }
+                            ui.add_space(12.0);
+                            ui.label(RichText::new("Window").small());
+                            for secs in crate::overlay::GRAPH_SECS {
+                                ui.selectable_value(&mut l.graph_secs, secs, format!("{secs} s"));
+                            }
+                        });
+                        ui.label(RichText::new("Red: stutters (frames over twice the usual). Dotted line: the monitor's refresh rate.").small().weak());
+                    }
                     let n = l.order.len();
                     let mut swap = None;
                     egui::Grid::new("overlay-lines-grid").num_columns(3).spacing([10.0, 4.0]).show(ui, |ui| {

@@ -11,7 +11,7 @@
 //! Event ids come from the providers' manifests (`Get-WinEvent -ListProvider ...`):
 //! Microsoft-Windows-DXGI Present/win:Start = 42, Microsoft-Windows-D3D9 Present/win:Start = 1.
 
-use std::collections::{HashMap, VecDeque};
+use std::collections::HashMap;
 use std::sync::{Mutex, OnceLock};
 use windows::Win32::Foundation::{ERROR_ALREADY_EXISTS, ERROR_SUCCESS, WIN32_ERROR};
 use windows::Win32::System::Diagnostics::Etw::*;
@@ -23,14 +23,51 @@ const DXGI_PRESENT_START: u16 = 42;
 const D3D9_PRESENT_START: u16 = 1;
 
 const SESSION: &str = "PC Info frame times";
-/// Presents kept per process: a few seconds even at very high frame rates.
-const KEEP: usize = 4000;
+/// Presents kept per process: 20 s (the longest graph window) at 400 fps.
+const KEEP: usize = 8192;
 /// How far back the statistics look (seconds).
 const WINDOW_S: f64 = 5.0;
 
-/// Present timestamps (QPC ticks) per process id.
-fn presents() -> &'static Mutex<HashMap<u32, VecDeque<i64>>> {
-    static P: OnceLock<Mutex<HashMap<u32, VecDeque<i64>>>> = OnceLock::new();
+/// Present timestamps (QPC ticks) of one process, oldest first: a ring of fixed size, made
+/// once when the process first draws, so the event callback never allocates.
+struct Ring {
+    buf: Box<[i64]>,
+    /// Where the next timestamp goes.
+    head: usize,
+    len: usize,
+}
+
+impl Ring {
+    fn new() -> Ring {
+        Ring { buf: vec![0; KEEP].into_boxed_slice(), head: 0, len: 0 }
+    }
+
+    fn push(&mut self, t: i64) {
+        self.buf[self.head] = t;
+        self.head = (self.head + 1) % KEEP;
+        self.len = (self.len + 1).min(KEEP);
+    }
+
+    fn back(&self) -> Option<i64> {
+        (self.len > 0).then(|| self.buf[(self.head + KEEP - 1) % KEEP])
+    }
+
+    /// Oldest first.
+    fn iter(&self) -> impl DoubleEndedIterator<Item = i64> + ExactSizeIterator + '_ {
+        let start = self.head + KEEP - self.len;
+        (0..self.len).map(move |i| self.buf[(start + i) % KEEP])
+    }
+
+    /// The newest timestamps after `after`, oldest first.
+    fn after(&self, after: i64) -> impl Iterator<Item = i64> + '_ {
+        let n = self.iter().rev().take_while(|&t| t > after).count();
+        self.iter().skip(self.len - n)
+    }
+}
+
+/// Present timestamps per process id.
+fn presents() -> &'static Mutex<HashMap<u32, Ring>> {
+    static P: OnceLock<Mutex<HashMap<u32, Ring>>> = OnceLock::new();
     P.get_or_init(Default::default)
 }
 
@@ -66,11 +103,7 @@ unsafe extern "system" fn on_event(rec: *mut EVENT_RECORD) {
         return;
     }
     let mut p = presents().lock().unwrap_or_else(|e| e.into_inner());
-    let q = p.entry(h.ProcessId).or_default();
-    q.push_back(h.TimeStamp);
-    if q.len() > KEEP {
-        q.pop_front();
-    }
+    p.entry(h.ProcessId).or_insert_with(Ring::new).push(h.TimeStamp);
 }
 
 /// What the overlay shows about one program.
@@ -84,8 +117,6 @@ pub struct Stats {
     pub low1_fps: f64,
     /// The last frame time (ms).
     pub frametime_ms: f64,
-    /// Recent frame times (ms), oldest first, for the small chart.
-    pub history_ms: Vec<f32>,
 }
 
 /// LogFileMode flag: FlushTimer is in milliseconds (Windows 8+; missing from the bindings).
@@ -113,8 +144,7 @@ pub fn stats_from(times: &[f64]) -> Option<Stats> {
     // Mean of the slowest 1 % of frames (at least one).
     let n = (sorted.len() / 100).max(1);
     let slow = sorted[..n].iter().sum::<f64>() / n as f64;
-    let history_ms = ft.iter().rev().take(240).rev().map(|&v| v as f32).collect();
-    Some(Stats { fps, avg_fps, low1_fps: 1000.0 / slow.max(1e-6), frametime_ms: *ft.last().unwrap_or(&0.0), history_ms })
+    Some(Stats { fps, avg_fps, low1_fps: 1000.0 / slow.max(1e-6), frametime_ms: *ft.last().unwrap_or(&0.0) })
 }
 
 /// A running trace session. Stops when dropped.
@@ -240,10 +270,8 @@ impl Frames {
         let times: Vec<f64> = {
             let p = presents().lock().unwrap_or_else(|e| e.into_inner());
             let q = p.get(&pid)?;
-            let last = *q.back()?;
-            let from = (WINDOW_S * f) as i64;
-            let n = q.iter().rev().take_while(|&&t| last - t <= from).count();
-            q.iter().skip(q.len() - n).map(|&t| t as f64 / f).collect()
+            let last = q.back()?;
+            q.after(last - (WINDOW_S * f) as i64 - 1).map(|t| t as f64 / f).collect()
         };
         // Nothing new for a while: the program stopped drawing (minimised, closed).
         if now - times.last()? > DELIVERY_LAG_S {
@@ -256,8 +284,25 @@ impl Frames {
     /// the ticks per second. For session recording: call at least every few seconds.
     pub fn presents_after(&self, pid: u32, after: i64) -> (Vec<i64>, f64) {
         let p = presents().lock().unwrap_or_else(|e| e.into_inner());
-        let v = p.get(&pid).map(|q| q.iter().copied().filter(|&t| t > after).collect()).unwrap_or_default();
+        let v = p.get(&pid).map(|q| q.after(after).collect()).unwrap_or_default();
         (v, qpc_freq())
+    }
+
+    /// Calls `f` with every present of one process newer than `after` (QPC ticks), oldest
+    /// first, and returns the ticks per second. Allocates nothing (for the frame time graph,
+    /// several times a second); `f` runs under the lock the event callback also takes, so it
+    /// must be quick.
+    pub fn each_present_after(&self, pid: u32, after: i64, mut f: impl FnMut(i64)) -> f64 {
+        let p = presents().lock().unwrap_or_else(|e| e.into_inner());
+        if let Some(q) = p.get(&pid) {
+            q.after(after).for_each(&mut f);
+        }
+        qpc_freq()
+    }
+
+    /// The current time in QPC ticks (the clock of the present timestamps).
+    pub fn now_ticks(&self) -> i64 {
+        qpc_now()
     }
 
     /// Processes that drew in the last second, with their frame rate, busiest first.
@@ -266,13 +311,13 @@ impl Frames {
         let now = qpc_now();
         let mut p = presents().lock().unwrap_or_else(|e| e.into_inner());
         // Forget programs that stopped drawing a while ago.
-        p.retain(|_, q| q.back().is_some_and(|&t| (now - t) as f64 / f < 30.0));
+        p.retain(|_, q| q.back().is_some_and(|t| (now - t) as f64 / f < 30.0));
         let secs = |a: i64, b: i64| (a - b) as f64 / f;
         let mut out: Vec<(u32, f64)> = p
             .iter()
             .filter_map(|(&pid, q)| {
-                let last = *q.back()?;
-                (secs(now, last) <= DELIVERY_LAG_S).then(|| (pid, q.iter().filter(|&&t| secs(last, t) <= 1.0).count() as f64))
+                let last = q.back()?;
+                (secs(now, last) <= DELIVERY_LAG_S).then(|| (pid, q.iter().rev().take_while(|&t| secs(last, t) <= 1.0).count() as f64))
             })
             .collect();
         out.sort_by(|a, b| b.1.partial_cmp(&a.1).unwrap_or(std::cmp::Ordering::Equal));
@@ -312,6 +357,20 @@ mod tests {
         // The slowest 1 % (one frame of 179) is the 50 ms hitch: 20 fps.
         assert!((s.low1_fps - 20.0).abs() < 0.5, "{s:?}");
         assert!(s.avg_fps < 60.0 && s.avg_fps > 58.0);
+    }
+
+    #[test]
+    fn ring_keeps_the_newest_in_order() {
+        let mut r = Ring::new();
+        assert_eq!(r.back(), None);
+        for t in 1..=(KEEP as i64 + 10) {
+            r.push(t);
+        }
+        assert_eq!(r.iter().len(), KEEP);
+        assert_eq!(r.iter().next(), Some(11));
+        assert_eq!(r.back(), Some(KEEP as i64 + 10));
+        let tail: Vec<i64> = r.after(KEEP as i64 + 7).collect();
+        assert_eq!(tail, vec![KEEP as i64 + 8, KEEP as i64 + 9, KEEP as i64 + 10]);
     }
 
     #[test]
