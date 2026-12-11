@@ -32,6 +32,12 @@ pub trait GpuProvider: Send + Sync {
         None
     }
 
+    /// The version the vendor names its driver release by, when only its library knows it
+    /// (AMD Software "26.11.2"). For the update check.
+    fn software_version(&self) -> Option<String> {
+        None
+    }
+
     /// What the vendor library adds to the GPU tab.
     fn info(&self) -> GpuInfo {
         GpuInfo::default()

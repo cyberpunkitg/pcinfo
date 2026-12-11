@@ -14,7 +14,8 @@ license yet; every component below allows use in a closed or open program under 
 | wmi | 0.18 | MIT OR Apache-2.0 | WMI queries |
 | chrono | 0.4 | MIT OR Apache-2.0 | dates and times |
 | serde, serde_json | 1.0 | MIT OR Apache-2.0 | settings, reports, history |
-| roxmltree | 0.21 | MIT OR Apache-2.0 | XML (event log) |
+| roxmltree | 0.21 | MIT OR Apache-2.0 | XML (event log, NVIDIA product list) |
+| ureq (+ native-tls, schannel) | 3.6 | MIT OR Apache-2.0 | HTTPS for the driver / BIOS update checks |
 | faer | 0.24.4 | MIT | Linpack stress test (blocked LU), CPU benchmark (matrix multiply) |
 | rayon | 1.12 | MIT OR Apache-2.0 | threads for faer |
 | pollster | 1.0.3 | MIT OR Apache-2.0 | waiting on wgpu futures |

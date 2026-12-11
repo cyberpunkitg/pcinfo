@@ -13,6 +13,7 @@ mod bench;
 mod tuning;
 pub mod theme;
 mod dashboard;
+mod updates;
 
 use crate::collect::{Loader, board, cpu, display as display_info, gpu, overview, pcie, stability, storage};
 use crate::model::Section;
@@ -38,6 +39,7 @@ enum Tab {
     NetAudio,
     Usb,
     Processes,
+    Updates,
     Settings,
 }
 
@@ -46,7 +48,7 @@ const NAV: [(&str, &[Tab]); 4] = [
     ("MONITOR", &[Tab::Overview, Tab::Sensors, Tab::Processes]),
     ("HARDWARE", &[Tab::Cpu, Tab::Gpu, Tab::Memory, Tab::Board, Tab::Storage, Tab::Display, Tab::Pcie, Tab::Usb]),
     ("TUNE & TEST", &[Tab::Tuning, Tab::Stress, Tab::Bench]),
-    ("SYSTEM", &[Tab::Os, Tab::NetAudio, Tab::Crash]),
+    ("SYSTEM", &[Tab::Os, Tab::NetAudio, Tab::Crash, Tab::Updates]),
 ];
 
 fn tab_icon(t: Tab) -> &'static str {
@@ -69,6 +71,7 @@ fn tab_icon(t: Tab) -> &'static str {
         Tab::NetAudio => icon::WIFI_HIGH,
         Tab::Usb => icon::USB,
         Tab::Processes => icon::LIST_BULLETS,
+        Tab::Updates => icon::CLOUD_ARROW_DOWN,
         Tab::Settings => icon::GEAR_SIX,
     }
 }
@@ -122,7 +125,7 @@ fn nav_item(ui: &mut Ui, icon: &str, label: &str, selected: bool, collapsed: boo
     if collapsed { resp.on_hover_text(label) } else { resp }
 }
 
-const TABS: [(Tab, &str); 17] = [
+const TABS: [(Tab, &str); 18] = [
     (Tab::Overview, "Overview"),
     (Tab::Sensors, "Sensors"),
     (Tab::Cpu, "CPU"),
@@ -140,6 +143,7 @@ const TABS: [(Tab, &str); 17] = [
     (Tab::NetAudio, "Network & Audio"),
     (Tab::Usb, "Peripherals / USB"),
     (Tab::Processes, "Processes"),
+    (Tab::Updates, "Updates"),
 ];
 
 /// `--tab <name>` opens the app on that tab (the name as in the side panel, any case,
@@ -297,6 +301,13 @@ impl App {
         crate::overlay::set_lines(app.settings.overlay_lines.clone().complete());
         load_gaming(&app.gaming, ctx.clone());
         crate::overlay::start(app.sensors.clone());
+        crate::updates::start(
+            {
+                let ctx = ctx.clone();
+                move || ctx.request_repaint()
+            },
+            || settings_read().driver_update_toasts,
+        );
         // A task left by a copy of PC Info in another folder now points here.
         std::thread::spawn(crate::autostart::sync);
         let _ = std::thread::Builder::new().name("tuning-resume".into()).spawn(crate::tuning::resume_loop);
@@ -629,6 +640,9 @@ impl App {
                 if ui.checkbox(&mut self.settings.update_check, "Check for updates once a day").on_hover_text("Asks GitHub's public release list; nothing about this PC is sent. Installing always waits for your click.").changed() {
                     settings_write(&self.settings);
                 }
+                if ui.checkbox(&mut self.settings.driver_update_toasts, "Notify about new driver and BIOS updates").on_hover_text("A tray notification when the daily driver / BIOS check (Updates tab) finds something new.").changed() {
+                    settings_write(&self.settings);
+                }
             });
             ui.add_space(8.0);
             theme::card(ui, |ui| {
@@ -953,6 +967,12 @@ impl App {
                     items.push((tab, name, path, r.clone()));
                 }
             }
+        }
+        // Driver and BIOS updates (not from a loader): yellow, a critical BIOS red.
+        for (component, value, critical) in updates::checkup_items() {
+            let level = if critical { crate::model::Level::Bad } else { crate::model::Level::Warn };
+            let row = crate::model::Row { key: component, value, hint: Some("Found by the update check: the Updates tab links to the download page.".into()), level };
+            items.push((Tab::Updates, "Updates", "Driver and BIOS updates".into(), row));
         }
         items.sort_by_key(|i| i.3.level != crate::model::Level::Bad);
         let bad = items.iter().filter(|i| i.3.level == crate::model::Level::Bad).count();
@@ -1286,6 +1306,7 @@ impl App {
                     }
                 }
                 Tab::Settings => self.settings_page(ui),
+                Tab::Updates => updates::show(ui),
                 _ if searching => self.search_all(ui),
                 Tab::Tuning => self.tuning_ui.show(ui, &self.sensors),
                 t => self.info_tab(ui, t),
@@ -1377,6 +1398,9 @@ pub struct Settings {
     /// When it last looked (Unix seconds).
     #[serde(default)]
     pub update_last: i64,
+    /// A tray notification when the driver / BIOS check finds something new.
+    #[serde(default = "yes")]
+    pub driver_update_toasts: bool,
 }
 
 
@@ -1409,7 +1433,7 @@ fn yes() -> bool {
 
 impl Default for Settings {
     fn default() -> Settings {
-        Settings { close_to_tray: true, start_as_admin: true, overlay_hotkey: default_hotkey(), overlay_refresh_ms: default_refresh(), record_sessions: false, overlay_corner: 0, overlay_pos: None, overlay_scale: 1.0, nav_collapsed: false, theme: default_theme(), background: String::new(), background_dim: default_dim(), overlay_lines: Default::default(), update_check: true, update_last: 0 }
+        Settings { close_to_tray: true, start_as_admin: true, overlay_hotkey: default_hotkey(), overlay_refresh_ms: default_refresh(), record_sessions: false, overlay_corner: 0, overlay_pos: None, overlay_scale: 1.0, nav_collapsed: false, theme: default_theme(), background: String::new(), background_dim: default_dim(), overlay_lines: Default::default(), update_check: true, update_last: 0, driver_update_toasts: true }
     }
 }
 

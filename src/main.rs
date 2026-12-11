@@ -27,10 +27,11 @@ mod tuning_log;
 mod usb_log;
 mod ui;
 mod update;
+mod updates;
 mod win;
 
 fn main() -> eframe::Result {
-    const CLI: [&str; 9] = ["--dump", "--hwtest", "--stress", "--bench", "--export", "--startup", "--fps", "--log", "--latency"];
+    const CLI: [&str; 10] = ["--dump", "--hwtest", "--stress", "--bench", "--export", "--startup", "--fps", "--log", "--latency", "--check-updates"];
     let gui = !std::env::args().any(|a| CLI.contains(&a.as_str()));
     crash::install(gui);
     // `pcinfo --dump`: print every tab as JSON and a few sensor samples, no window.
@@ -84,6 +85,14 @@ fn main() -> eframe::Result {
         }
         let code = bench::cli(&args[i + 1..]);
         std::process::exit(code);
+    }
+    // `pcinfo --check-updates [--json]`: driver and BIOS updates, checked now and printed.
+    if args.iter().any(|a| a == "--check-updates") {
+        #[cfg(not(debug_assertions))]
+        unsafe {
+            let _ = windows::Win32::System::Console::AttachConsole(u32::MAX);
+        }
+        std::process::exit(updates::cli::run(&args));
     }
     // `pcinfo --export`: write the HTML + JSON report to Documents\PC Info reports, no window.
     if args.iter().any(|a| a == "--export") {

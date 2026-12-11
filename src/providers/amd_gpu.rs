@@ -43,6 +43,11 @@ impl GpuProvider for AmdGpu {
         Ok(Box::new(crate::sensors::AdlxSource::new(*idx, self.gpu.name.clone(), self.gpu.integrated)))
     }
 
+    fn software_version(&self) -> Option<String> {
+        let (_, kv) = self.adlx.as_ref().ok()?;
+        adlx::get(kv, "", "amd_software_version").map(str::to_string)
+    }
+
     fn info(&self) -> GpuInfo {
         let (idx, kv) = match &self.adlx {
             Ok((i, kv)) => (*i, kv),

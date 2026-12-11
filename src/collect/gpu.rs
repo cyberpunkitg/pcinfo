@@ -211,7 +211,8 @@ pub fn collect() -> Vec<Section> {
 
 /// NVIDIA's own driver number from the Windows one: the last five digits, so
 /// 32.0.15.6614 is 566.14.
-fn nvidia_driver(windows: &str) -> Option<String> {
+/// Windows' NVIDIA driver version ("32.0.15.6614") as NVIDIA numbers it ("566.14").
+pub(crate) fn nvidia_driver(windows: &str) -> Option<String> {
     let p: Vec<&str> = windows.trim().split('.').collect();
     let [_, _, a, b] = p[..] else { return None };
     let digits = format!("{a}{b:0>4}");
