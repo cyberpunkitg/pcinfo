@@ -9,7 +9,7 @@ use chrono::{Local, NaiveDate, NaiveDateTime};
 use egui::{Align2, Color32, FontId, RichText, Sense, Ui, pos2, vec2};
 use std::collections::HashMap;
 use std::sync::{Arc, Mutex};
-use std::time::Instant;
+use std::time::{Duration, Instant};
 
 const DAYS: i64 = 30;
 
@@ -45,6 +45,8 @@ pub struct GamesUi {
     show_hidden: bool,
     /// Numbers being dragged, not yet sent to the driver.
     draft: HashMap<String, i32>,
+    /// Values on their way to the driver: shown until it reports them, or for this long.
+    sent: HashMap<String, (i32, Instant)>,
     error: Option<String>,
     /// What the list was made from, so it is not rebuilt every frame.
     list: Vec<Entry>,
@@ -330,8 +332,26 @@ impl GamesUi {
             now.extend(a.before.iter().map(|(k, v)| (k.clone(), *v)));
         }
         self.groups(ui, list, false, |s| now.get(&engine::key(s)).copied().unwrap_or(s.value), |ui, this, s, v| {
+            let key = engine::key(s);
+            let mut v = v;
+            if let Some((x, t)) = this.sent.get(&key) {
+                if *x != v && t.elapsed() < SENT {
+                    v = *x;
+                    ui.ctx().request_repaint_after(SENT);
+                } else {
+                    this.sent.remove(&key);
+                }
+            }
             if let Some(v) = this.control(ui, s, v, true) {
-                radeon::set(&s.dev, &s.id, v);
+                // The partner first: the driver refuses a minimum above the maximum.
+                let partner = partner(&s.id, v, |id| {
+                    let k = format!("{}/{id}", s.dev);
+                    this.sent.get(&k).map(|x| x.0).or(now.get(&k).copied())
+                });
+                for (id, v) in partner.into_iter().chain([(s.id.as_str(), v)]) {
+                    this.sent.insert(format!("{}/{id}", s.dev), (v, Instant::now()));
+                    radeon::set(&s.dev, id, v);
+                }
             }
         });
         let missing: Vec<&str> = meta::ALL.iter().filter(|m| !list.iter().any(|s| s.id == m.id)).map(|m| m.label).collect();
@@ -421,11 +441,12 @@ impl GamesUi {
                 let r = if *step > 1 {
                     let (lo, st) = (*min, *step);
                     let mut n = (x - lo) / st;
-                    let r = ui.add(egui::Slider::new(&mut n, 0..=(max - lo) / st).custom_formatter(move |n, _| (lo + n as i32 * st).to_string()).custom_parser(move |t| Some(((t.trim().parse::<f64>().ok()? - lo as f64) / st as f64).round())).suffix(suffix));
+                    let r = ui.add(egui::Slider::new(&mut n, 0..=(max - lo) / st).custom_formatter(move |n, _| (lo + n as i32 * st).to_string()).custom_parser(move |t| Some(((t.trim().parse::<f64>().ok()? - lo as f64) / st as f64).round())).suffix(suffix).update_while_editing(false));
                     x = lo + n * st;
                     r
                 } else {
-                    ui.add(egui::Slider::new(&mut x, *min..=*max).suffix(suffix))
+                    // A typed number counts when it is complete, not after every key.
+                    ui.add(egui::Slider::new(&mut x, *min..=*max).suffix(suffix).update_while_editing(false))
                 };
                 // The driver gets the value when the mouse is let go, not every step of it.
                 if r.dragged() || r.has_focus() && r.changed() {
@@ -541,6 +562,12 @@ impl GamesUi {
                 }
             }
             if let Some(v) = this.control(ui, s, v, own) {
+                if let Some((id, p)) = partner(&s.id, v, |id| {
+                    let k = format!("{}/{id}", s.dev);
+                    set.get(&k).or(base.get(&k)).copied()
+                }) {
+                    new.insert(format!("{}/{id}", s.dev), p);
+                }
                 new.insert(k, v);
             }
         });
@@ -557,6 +584,19 @@ impl GamesUi {
             }
             self.save(g);
         }
+    }
+}
+
+/// How long a changed setting may take to come back from the driver.
+const SENT: Duration = Duration::from_secs(3);
+
+/// Chill's minimum and maximum push each other along: the other one's new value when `v` for
+/// `id` would pass it.
+fn partner(id: &str, v: i32, now: impl Fn(&str) -> Option<i32>) -> Option<(&'static str, i32)> {
+    match id {
+        "chill.min" => now("chill.max").filter(|max| v > *max).map(|_| ("chill.max", v)),
+        "chill.max" => now("chill.min").filter(|min| v < *min).map(|_| ("chill.min", v)),
+        _ => None,
     }
 }
 
@@ -793,7 +833,7 @@ mod tests {
         let key = list.iter().find(|s| s.id == "fps_limit.fps").map(engine::key).unwrap();
         let entry = Entry { exe: "a.exe".into(), title: "A".into(), saved: Game { exe: "a.exe".into(), enabled: true, set: [(key.clone(), 50)].into(), ..Default::default() }, ..Default::default() };
         let active = engine::Active { exe: "a.exe".into(), title: "A".into(), before: Default::default(), after: Default::default(), profile: [(key, 50)].into() };
-        for own in [false, true] {
+        radeon_lock(|| for own in [false, true] {
             radeon::pretend(st.clone());
             let ctx = egui::Context::default();
             let mut tab = GamesUi { asked: true, list: vec![entry.clone()], open: own.then(|| "a.exe".to_string()), ..Default::default() };
@@ -863,7 +903,66 @@ mod tests {
             frame(vec![]);
             check(&mut frame, vec![], "after an empty answer");
             assert!(wrong.is_empty(), "own {own}:\n{}", wrong.join("\n"));
-        }
+        });
+    }
+
+    #[test]
+    fn typing_a_number() {
+        use egui::{Event, Key, Modifiers, PointerButton};
+        let s = |id: &str, kind, value| Setting { dev: String::new(), dev_name: String::new(), id: id.into(), kind, value };
+        let n = || Kind::Number { min: 30, max: 300, step: 1 };
+        radeon_lock(|| {
+            radeon::pretend(Status { gpu: "Card".into(), settings: Some(vec![s("chill", Kind::Toggle, 1), s("chill.min", n(), 65), s("chill.max", n(), 90)]), ..Default::default() });
+            let ctx = egui::Context::default();
+            let mut tab = GamesUi { asked: true, ..Default::default() };
+            let mut time = 0.0;
+            let mut frame = |tab: &mut GamesUi, events: Vec<Event>| {
+                time += 0.02;
+                let input = egui::RawInput { screen_rect: Some(egui::Rect::from_min_size(egui::Pos2::ZERO, vec2(1200.0, 700.0))), time: Some(time), events, ..Default::default() };
+                let mut full = ctx.run_ui(input, |ui| tab.show(ui, ""));
+                full.textures_delta.clear();
+                fn find(s: &egui::Shape) -> Option<egui::Pos2> {
+                    match s {
+                        egui::Shape::Text(t) if t.galley.text().starts_with("65") => Some(t.visual_bounding_rect().center()),
+                        egui::Shape::Vec(v) => v.iter().find_map(find),
+                        _ => None,
+                    }
+                }
+                full.shapes.iter().find_map(|s| find(&s.shape))
+            };
+            let mut at = None;
+            for _ in 0..3 {
+                at = frame(&mut tab, vec![]);
+            }
+            let at = at.expect("the number is on the page");
+            let button = |pressed| Event::PointerButton { pos: at, button: PointerButton::Primary, pressed, modifiers: Modifiers::NONE };
+            let press = |key| Event::Key { key, physical_key: None, pressed: true, repeat: false, modifiers: Modifiers::NONE };
+            for e in [vec![Event::PointerMoved(at)], vec![button(true)], vec![button(false)], vec![], vec![press(Key::Backspace)], vec![], vec![Event::Text("1".into())], vec![], vec![Event::Text("20".into())], vec![]] {
+                frame(&mut tab, e);
+                assert!(tab.sent.is_empty(), "sent before the number was complete");
+            }
+            frame(&mut tab, vec![press(Key::Enter)]);
+            frame(&mut tab, vec![]);
+            // The maximum of 90 moved along.
+            let sent = |k: &str| tab.sent.get(k).map(|x| x.0);
+            assert_eq!((sent("/chill.min"), sent("/chill.max")), (Some(120), Some(120)));
+        });
+    }
+
+    #[test]
+    fn chill_pushes_its_partner() {
+        let now = |id: &str| Some(if id == "chill.min" { 60 } else { 90 });
+        assert_eq!(partner("chill.min", 100, now), Some(("chill.max", 100)));
+        assert_eq!(partner("chill.max", 50, now), Some(("chill.min", 50)));
+        assert_eq!(partner("chill.min", 90, now), None);
+        assert_eq!(partner("fps_limit.fps", 500, now), None);
+    }
+
+    /// The pretended driver is one for all tests.
+    fn radeon_lock(f: impl FnOnce()) {
+        static ONE: Mutex<()> = Mutex::new(());
+        let _one = ONE.lock().unwrap_or_else(|e| e.into_inner());
+        f();
     }
 
     #[test]
