@@ -43,6 +43,9 @@ pub struct Session {
     /// What held performance back most of the time (see `sensors::limiter`), with its share.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub limited_by: Option<(String, f64)>,
+    /// The AMD settings PC Info had switched on for this game.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub radeon: Option<String>,
 }
 
 /// The GPU tuning right now in a few words (asks the driver: call off the UI thread).
@@ -154,6 +157,7 @@ struct Live {
     tuning: std::sync::Arc<Mutex<Option<String>>>,
     /// Samples per limiter verdict text kind ("" = none), while the game drew.
     limits: std::collections::HashMap<&'static str, u32>,
+    radeon: Option<String>,
 }
 
 impl Live {
@@ -169,6 +173,7 @@ impl Live {
                 hitches: self.tally.hitches,
                 max_cpu_temp: self.cpu,
                 max_gpu_temp: self.gpu,
+                radeon: self.radeon,
                 tuning: self.tuning.lock().unwrap_or_else(|e| e.into_inner()).clone(),
                 limited_by: {
                     let total: u32 = self.limits.values().sum();
@@ -242,6 +247,7 @@ impl Recorder {
                 gpu: None,
                 tuning,
                 limits: Default::default(),
+                radeon: None,
             });
         }
         let Some(c) = self.cur.as_mut() else { return };
@@ -255,6 +261,7 @@ impl Recorder {
             }
             c.last_tick = last;
             c.last_draw = Instant::now();
+            c.radeon = crate::radeon::summary(&c.game).or(c.radeon.take());
             keep_max(&mut c.cpu, max_of(snap, "cpu.temp"));
             keep_max(&mut c.gpu, max_of(snap, "gpu.*.temp"));
             *c.limits.entry(crate::sensors::limiter::verdict(snap).map_or("", |v| v.kind)).or_default() += 1;

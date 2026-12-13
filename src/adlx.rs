@@ -2,7 +2,7 @@
 //!
 //! ADLX is AMD's official driver API. It is initialised once per process; the
 //! wrapper serialises calls with a mutex, so any thread may call these functions.
-//! Only [`tuning_apply`] and [`tuning_reset`] change anything; the rest reads.
+//! Only [`tuning_apply`], [`tuning_reset`] and [`setting_set`] change anything; the rest reads.
 
 use std::ffi::{CStr, c_char, c_void};
 use std::sync::OnceLock;
@@ -53,7 +53,43 @@ pub struct TuneSet {
     pub zero_rpm: i32,
 }
 
+/// Mirror of `PcSetting` in native/adlx_settings.h.
+#[repr(C)]
+#[derive(Clone, Copy)]
+struct RawSetting {
+    dev: [c_char; 32],
+    dev_name: [c_char; 64],
+    id: [c_char; 32],
+    kind: i32,
+    value: i32,
+    min: i32,
+    max: i32,
+    step: i32,
+    count: i32,
+    options: [i32; 12],
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub enum Kind {
+    Toggle,
+    Number { min: i32, max: i32, step: i32 },
+    Choice(Vec<i32>),
+}
+
+/// One setting of AMD Software as the driver has it now.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Setting {
+    /// "" for the GPU, else the display's id.
+    pub dev: String,
+    pub dev_name: String,
+    pub id: String,
+    pub kind: Kind,
+    pub value: i32,
+}
+
 unsafe extern "C" {
+    fn pc_adlx_settings(idx: i32, out: *mut RawSetting, cap: i32) -> i32;
+    fn pc_adlx_setting_set(idx: i32, dev: *const c_char, id: *const c_char, value: i32, msg: *mut c_char, len: i32) -> i32;
     fn pc_adlx_init(err: *mut c_char, errlen: i32) -> i32;
     fn pc_adlx_gpu_count() -> i32;
     fn pc_adlx_gpu_info(idx: i32, cb: KvCb, ctx: *mut c_void);
@@ -83,6 +119,41 @@ pub fn tuning_reset(idx: usize) -> Result<(), String> {
 pub fn tuning_apply(idx: usize, t: &TuneSet, reset_first: bool) -> Result<(), String> {
     init()?;
     result_of(|m, l| unsafe { pc_adlx_tuning_apply(idx as i32, t, reset_first as i32, m, l) })
+}
+
+/// The settings of AMD Software this GPU and its displays support.
+pub fn settings(idx: usize) -> Vec<Setting> {
+    if init().is_err() {
+        return Vec::new();
+    }
+    const CAP: usize = 256;
+    let mut raw: Vec<RawSetting> = Vec::with_capacity(CAP);
+    unsafe {
+        let n = pc_adlx_settings(idx as i32, raw.as_mut_ptr(), CAP as i32).clamp(0, CAP as i32);
+        raw.set_len(n as usize);
+    }
+    let text = |c: &[c_char]| unsafe { CStr::from_ptr(c.as_ptr()) }.to_string_lossy().into_owned();
+    raw.iter()
+        .map(|r| Setting {
+            dev: text(&r.dev),
+            dev_name: text(&r.dev_name),
+            id: text(&r.id),
+            kind: match r.kind {
+                0 => Kind::Toggle,
+                1 => Kind::Number { min: r.min, max: r.max, step: r.step.max(1) },
+                _ => Kind::Choice(r.options[..r.count.clamp(0, 12) as usize].to_vec()),
+            },
+            value: r.value,
+        })
+        .collect()
+}
+
+/// Changes one setting. The shim refuses values the driver does not offer.
+/// **Writes to the driver.**
+pub fn setting_set(idx: usize, dev: &str, id: &str, value: i32) -> Result<(), String> {
+    init()?;
+    let (dev, id) = (std::ffi::CString::new(dev).map_err(|e| e.to_string())?, std::ffi::CString::new(id).map_err(|e| e.to_string())?);
+    result_of(|m, l| unsafe { pc_adlx_setting_set(idx as i32, dev.as_ptr(), id.as_ptr(), value, m, l) })
 }
 
 /// (section, key, value) triples from the wrapper.
@@ -170,4 +241,20 @@ pub fn pcie_link(info: &Kv) -> Option<(u32, u32)> {
 pub fn parse_range(v: &str) -> Option<(i64, i64, i64)> {
     let mut it = v.split('|').map(|x| x.parse::<i64>().ok());
     Some((it.next()??, it.next()??, it.next()??))
+}
+
+#[cfg(test)]
+mod tests {
+    /// Reads every AMD setting of this PC (changes nothing).
+    #[test]
+    #[ignore = "needs an AMD GPU"]
+    fn lists_settings() {
+        println!("ADLX {:?}", super::version());
+        for g in 0..super::gpu_count() {
+            println!("GPU {g}");
+            for s in super::settings(g) {
+                println!("{:12} {:22} = {:5} {:?}", s.dev_name, s.id, s.value, s.kind);
+            }
+        }
+    }
 }

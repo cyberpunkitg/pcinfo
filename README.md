@@ -25,7 +25,7 @@ Set `PCINFO_PROFILE` to a file path to log UI frame time and CPU use every 3 sec
 
 Building needs the MSVC Build Tools (the ADLX shim in `native/` is C++).
 
-Tabs: Home (Board View), Overview, Sensors, CPU, GPU, Motherboard & BIOS, PCIe, Storage, Memory, Display (with DDC/CI monitor controls), GPU Tuning (AMD and NVIDIA, presets with crash protection), Stress tests, Benchmarks, Crash history, OS & Drivers, Network & Audio, Peripherals / USB (with a live connect/disconnect log), Processes (live list, details, end process). Plan, architecture and what each later feature
+Tabs: Home (Board View), Overview, Games, Sensors, CPU, GPU, Motherboard & BIOS, PCIe, Storage, Memory, Display (with DDC/CI monitor controls), GPU Tuning (AMD and NVIDIA, presets with crash protection), Stress tests, Benchmarks, Crash history, OS & Drivers, Network & Audio, Peripherals / USB (with a live connect/disconnect log), Processes (live list, details, end process). Plan, architecture and what each later feature
 can and cannot do on this hardware: [ROADMAP.md](ROADMAP.md).
 
 **Home / Board View**: a map of the motherboard with every connector under its printed name: green when something is
@@ -37,6 +37,14 @@ in [`layouts/`](layouts) get their real layout. Right-click the map, "Edit layou
 resizes) and to say what is on a fan header, SATA or rear port; the result is saved in
 `%LOCALAPPDATA%\pcinfo\layouts`. To add a board, put such a file in `layouts/` next to `pcinfo.exe`; its `product`
 must be part of the board's SMBIOS product name.
+
+**Games**: play time per day and frame rates per session for every game, and the settings of AMD Software: Anti-Lag,
+Chill, Boost, Enhanced Sync, VSync, FPS limit, Fluid Motion Frames, FSR upgrades, Super Resolution, sharpening,
+anti-aliasing, tessellation, video upscaling, FreeSync, scaling, color. "All games" changes them for the whole GPU;
+each game can have its own. AMD's public API (ADLX) has no per-game settings, so PC Info switches a game's settings on
+when its program starts and puts the old ones back when it ends (it has to run, the tray is enough; after a crash it
+does so at its next start). AMD Software's profile files are never written; its play history
+(`%LOCALAPPDATA%\AMD\CN`) is read from a copy. Settings need an AMD graphics card.
 
 **Checkup** (top of the Overview, with a short status on Home): every row any tab marked yellow or red, in one list, problems first, each
 linking to its tab.

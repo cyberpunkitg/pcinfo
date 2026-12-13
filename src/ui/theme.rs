@@ -277,16 +277,21 @@ impl Background {
 
 /// Asks for a picture with the Windows file dialog. None when cancelled.
 pub fn pick_picture() -> Option<String> {
+    use windows::core::w;
+    pick_file(w!("Background picture"), w!("Pictures (JPEG, PNG)"), w!("*.jpg;*.jpeg;*.png"))
+}
+
+/// The Windows file dialog for one kind of file. None when cancelled.
+pub fn pick_file(title: windows::core::PCWSTR, kind: windows::core::PCWSTR, pattern: windows::core::PCWSTR) -> Option<String> {
     use windows::Win32::System::Com::{CLSCTX_INPROC_SERVER, COINIT_APARTMENTTHREADED, CoCreateInstance, CoInitializeEx};
     use windows::Win32::UI::Shell::Common::COMDLG_FILTERSPEC;
     use windows::Win32::UI::Shell::{FileOpenDialog, IFileOpenDialog, SIGDN_FILESYSPATH};
-    use windows::core::w;
     unsafe {
         let _ = CoInitializeEx(None, COINIT_APARTMENTTHREADED);
         let d: IFileOpenDialog = CoCreateInstance(&FileOpenDialog, None, CLSCTX_INPROC_SERVER).ok()?;
-        let filters = [COMDLG_FILTERSPEC { pszName: w!("Pictures (JPEG, PNG)"), pszSpec: w!("*.jpg;*.jpeg;*.png") }];
+        let filters = [COMDLG_FILTERSPEC { pszName: kind, pszSpec: pattern }];
         let _ = d.SetFileTypes(&filters);
-        let _ = d.SetTitle(w!("Background picture"));
+        let _ = d.SetTitle(title);
         d.Show(None).ok()?;
         let item = d.GetResult().ok()?;
         let s = item.GetDisplayName(SIGDN_FILESYSPATH).ok()?;

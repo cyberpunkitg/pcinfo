@@ -14,6 +14,7 @@ mod board_view;
 mod tuning;
 pub mod theme;
 mod dashboard;
+mod games;
 mod home;
 mod updates;
 
@@ -27,6 +28,7 @@ use egui::{RichText, Ui};
 enum Tab {
     Home,
     Overview,
+    Games,
     Sensors,
     Cpu,
     Gpu,
@@ -49,7 +51,7 @@ enum Tab {
 
 /// The side menu: groups of tabs.
 const NAV: [(&str, &[Tab]); 4] = [
-    ("MONITOR", &[Tab::Home, Tab::Overview, Tab::Sensors, Tab::Processes]),
+    ("MONITOR", &[Tab::Home, Tab::Overview, Tab::Games, Tab::Sensors, Tab::Processes]),
     ("HARDWARE", &[Tab::Cpu, Tab::Gpu, Tab::Memory, Tab::Board, Tab::Storage, Tab::Display, Tab::Pcie, Tab::Usb]),
     ("TUNE & TEST", &[Tab::Tuning, Tab::Stress, Tab::Bench]),
     ("SYSTEM", &[Tab::Os, Tab::NetAudio, Tab::Crash, Tab::Updates]),
@@ -60,6 +62,7 @@ fn tab_icon(t: Tab) -> &'static str {
     match t {
         Tab::Home => icon::HOUSE,
         Tab::Overview => icon::CLIPBOARD_TEXT,
+        Tab::Games => icon::GAME_CONTROLLER,
         Tab::Sensors => icon::PULSE,
         Tab::Cpu => icon::CPU,
         Tab::Gpu => icon::GRAPHICS_CARD,
@@ -130,9 +133,10 @@ fn nav_item(ui: &mut Ui, icon: &str, label: &str, selected: bool, collapsed: boo
     if collapsed { resp.on_hover_text(label) } else { resp }
 }
 
-const TABS: [(Tab, &str); 19] = [
+const TABS: [(Tab, &str); 20] = [
     (Tab::Home, "Home"),
     (Tab::Overview, "Overview"),
+    (Tab::Games, "Games"),
     (Tab::Sensors, "Sensors"),
     (Tab::Cpu, "CPU"),
     (Tab::Gpu, "GPU"),
@@ -227,6 +231,7 @@ pub struct App {
     processes_ui: processes::ProcessesUi,
     stress_ui: stress::StressUi,
     bench_ui: bench::BenchUi,
+    games_ui: games::GamesUi,
     /// Close to tray, start as administrator.
     settings: Settings,
     background: theme::Background,
@@ -297,6 +302,7 @@ impl App {
             processes_ui: processes::ProcessesUi::new(&ctx),
             stress_ui: stress::StressUi::new(),
             bench_ui: bench::BenchUi::new(),
+            games_ui: games::GamesUi::default(),
             export_msg: None,
             applied_look: (saved.theme.clone(), !saved.background.is_empty()),
             update: Default::default(),
@@ -331,6 +337,10 @@ impl App {
         );
         // A task left by a copy of PC Info in another folder now points here.
         std::thread::spawn(crate::autostart::sync);
+        crate::radeon::start({
+            let ctx = ctx.clone();
+            move || ctx.request_repaint()
+        });
         let _ = std::thread::Builder::new().name("tuning-resume".into()).spawn(crate::tuning::resume_loop);
         crate::usb_log::start({
             let ctx = ctx.clone();
@@ -365,6 +375,9 @@ impl App {
             }
             if self.tab == Tab::Home && ui.button(format!("{} Refresh", theme::icon::ARROW_CLOCKWISE)).clicked() {
                 self.board.refresh();
+            }
+            if self.tab == Tab::Games && ui.button(format!("{} Refresh", theme::icon::ARROW_CLOCKWISE)).clicked() {
+                self.games_ui.refresh(ui.ctx());
             }
             if ui.button(format!("{} Export report", theme::icon::EXPORT)).on_hover_text(r"Saves every tab and a sensor snapshot as an HTML page and a JSON file in Documents\PC Info reports.").clicked() {
                 self.export();
@@ -1376,6 +1389,10 @@ impl App {
                 Tab::Sensors => {
                     let q = self.search.trim().to_lowercase();
                     self.sensors_ui.show(ui, &self.sensors, &q, &self.topo);
+                }
+                Tab::Games => {
+                    let q = self.search.trim().to_lowercase();
+                    self.games_ui.show(ui, &q);
                 }
                 Tab::Bench => {
                     let busy = self.stress_ui.running();

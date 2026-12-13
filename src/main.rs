@@ -22,6 +22,7 @@ mod sensors;
 mod stress;
 mod pawnio;
 mod procs;
+mod radeon;
 mod tray;
 mod tuning;
 mod tuning_log;
@@ -174,6 +175,8 @@ fn main() -> eframe::Result {
         crash::step("window created");
         Ok(Box::new(ui::App::new(cc)))
     }));
+    // A running game's own AMD settings are taken back.
+    radeon::stop();
     // Fans run by PC Info go back to the driver's automatic control.
     fan_curve::stop_all();
     fps_log::recorder().lock().unwrap_or_else(|e| e.into_inner()).stop();

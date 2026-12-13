@@ -1,6 +1,7 @@
 // Builds the small C++ wrapper over AMD ADLX (native/adlx_shim.cpp).
 fn main() {
     println!("cargo:rerun-if-changed=native/adlx_shim.cpp");
+    println!("cargo:rerun-if-changed=native/adlx_settings.h");
     cc::Build::new()
         .cpp(true)
         .file("native/adlx_shim.cpp")

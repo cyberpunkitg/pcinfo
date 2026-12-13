@@ -1,7 +1,8 @@
 // Flat C API over AMD ADLX for the Rust side.
 //
 // Reads GPU info, live metrics, displays (FreeSync), SAM and what manual tuning the driver
-// supports with its ranges. Writes only in two places: pc_adlx_tuning_apply (manual GPU
+// supports with its ranges. Writes only in three places: pc_adlx_setting_set (one setting of
+// AMD Software, adlx_settings.h), pc_adlx_tuning_apply (manual GPU
 // tuning, every value checked against the driver's range before anything changes) and
 // pc_adlx_tuning_reset (back to factory settings).
 // The C++ compiler handles ADLX's vtables, so Rust never depends on their layout.
@@ -730,3 +731,5 @@ int pc_adlx_tuning_apply(int idx, const PcTuneSet* t, int reset_first, char* msg
 }
 
 }  // extern "C"
+
+#include "adlx_settings.h"
