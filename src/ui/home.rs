@@ -3,6 +3,7 @@
 
 use super::board_view::BoardView;
 use super::dashboard::{self, Names, Part};
+use super::home_side::{self, Busy, Side};
 use super::theme::{self, icon};
 use crate::board::DeviceId;
 use crate::board::watch::Board;
@@ -19,6 +20,9 @@ pub enum Go {
     Overview,
     Part(Part),
     Device(DeviceId),
+    Tab(super::Tab),
+    /// A game's page, by its key in the Games tab.
+    Game(String),
 }
 
 #[derive(Clone, Copy)]
@@ -47,10 +51,11 @@ pub struct HomeUi {
     board: BoardView,
     /// The card under the mouse, to light up its place on the board.
     part: Option<Part>,
+    busy: Busy,
 }
 
 impl HomeUi {
-    pub fn show(&mut self, ui: &mut Ui, board: &Board, snap: &[Sensor], now: f64, names: &Names, checkup: Checkup) -> Option<Go> {
+    pub fn show(&mut self, ui: &mut Ui, board: &Board, snap: &[Sensor], now: f64, names: &Names, side: &Side) -> Option<Go> {
         let mut go = None;
         let mut part = None;
         let wide = ui.available_width() >= WIDE;
@@ -69,14 +74,16 @@ impl HomeUi {
             go = go.or(ev.clicked.map(Go::Part));
         }
         ui.horizontal(|ui| {
-            let (text, color) = checkup.text();
+            let (text, color) = side.checkup.text();
             if ui.button(RichText::new(text).color(color)).on_hover_text("Checkup: what the other tabs marked yellow or red. Opens the Overview.").clicked() {
                 go = Some(Go::Overview);
             }
         });
         let t = board.get();
+        let mut from_side = None;
+        let mut beside = |ui: &mut Ui, h: f32| from_side = home_side::show(ui, h, side, snap, &self.busy);
         let mut draw = |ui: &mut Ui, part: Option<Part>| match &t {
-            Some(t) => self.board.show(ui, board, t, snap, part),
+            Some(t) => self.board.show(ui, board, t, snap, part, &mut beside),
             None => {
                 ui.horizontal(|ui| {
                     ui.spinner();
@@ -110,6 +117,6 @@ impl HomeUi {
             self.part = part;
             ui.ctx().request_repaint();
         }
-        go.or(device.map(Go::Device))
+        go.or(device.map(Go::Device)).or(from_side)
     }
 }

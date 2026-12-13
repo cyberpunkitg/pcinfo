@@ -300,8 +300,9 @@ fn speed_of(d: &usb::Device) -> &str {
 }
 
 impl BoardView {
-    /// Draws the board, the devices beside it and the table. Returns the device that was clicked.
-    pub fn show(&mut self, ui: &mut Ui, board: &Board, t: &Topology, snap: &[Sensor], part: Option<Part>) -> Option<DeviceId> {
+    /// Draws the board, the devices beside it and the table. `beside` fills what is left under
+    /// the devices, with the height it may take. Returns the device that was clicked.
+    pub fn show(&mut self, ui: &mut Ui, board: &Board, t: &Topology, snap: &[Sensor], part: Option<Part>, beside: &mut dyn FnMut(&mut Ui, f32)) -> Option<DeviceId> {
         let mut go = None;
         let mut pointed = None;
         self.edit_bar(ui, board, t);
@@ -318,14 +319,17 @@ impl BoardView {
             if wide {
                 ui.add_space(4.0);
                 ui.vertical(|ui| {
+                    let top = ui.cursor().top();
                     let r = self.devices(ui, t, snap, &mut pointed);
                     go = go.take().or(r);
+                    beside(ui, top + size.y - ui.cursor().top());
                 });
             }
         });
         if !wide {
             let r = self.devices(ui, t, snap, &mut pointed);
             go = go.take().or(r);
+            beside(ui, f32::INFINITY);
         }
         ui.add_space(8.0);
         let l = self.edit.as_ref().map_or(&t.layout, |e| &e.layout);

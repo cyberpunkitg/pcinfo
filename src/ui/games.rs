@@ -15,22 +15,22 @@ const DAYS: i64 = 30;
 
 /// Everything known about one game, from AMD Software, PC Info's sessions and `games.json`.
 #[derive(Clone, Debug, Default)]
-struct Entry {
+pub struct Entry {
     /// Program file in lower case; empty when nobody knows it.
-    exe: String,
-    title: String,
-    minutes: i64,
-    last: Option<NaiveDateTime>,
+    pub exe: String,
+    pub title: String,
+    pub minutes: i64,
+    pub last: Option<NaiveDateTime>,
     /// Minutes per day, today last.
     days: Vec<f32>,
-    two_weeks: f32,
-    sessions: Vec<Session>,
+    pub two_weeks: f32,
+    pub sessions: Vec<Session>,
     amd_profile: bool,
     saved: Game,
 }
 
 impl Entry {
-    fn key(&self) -> &str {
+    pub fn key(&self) -> &str {
         if self.exe.is_empty() { &self.title } else { &self.exe }
     }
 }
@@ -62,7 +62,7 @@ fn nice_name(exe: &str) -> String {
     c.next().map(|f| f.to_uppercase().collect::<String>() + c.as_str()).unwrap_or_default()
 }
 
-fn span_text(min: i64) -> String {
+pub fn span_text(min: i64) -> String {
     match min {
         0 => "under a minute".into(),
         m if m < 60 => format!("{m} min"),
@@ -138,10 +138,36 @@ fn build(played: &[history::Played], sessions: &[Session], saved: &[Game], now: 
     out
 }
 
+/// Programs AMD Software counts as games but nobody plays.
+fn not_a_game(e: &Entry) -> bool {
+    const OTHER: [&str; 9] = ["lm studio", "comfy", "javaw", "wmplayer", "media player", "setup", "launcher", "3dmark", "blender"];
+    let (exe, title) = (e.exe.as_str(), e.title.to_lowercase());
+    OTHER.iter().any(|o| exe.starts_with(o) || title.starts_with(o) || (exe.contains(o) && matches!(*o, "setup" | "launcher")))
+}
+
 impl GamesUi {
     /// Reads the history and the driver again.
     pub fn refresh(&mut self, ctx: &egui::Context) {
         radeon::refresh();
+        self.load(ctx);
+    }
+
+    /// The game played last, for Home. The history is read once, without asking the driver.
+    pub fn last_played(&mut self, ctx: &egui::Context) -> Option<&Entry> {
+        if !self.loading && self.history.lock().unwrap_or_else(|e| e.into_inner()).is_none() {
+            self.load(ctx);
+        }
+        self.update_list();
+        self.list.iter().find(|e| e.last.is_some() && !e.saved.hidden && !not_a_game(e))
+    }
+
+    /// Opens a game's page.
+    pub fn open(&mut self, key: String) {
+        self.open = Some(key);
+        self.draft.clear();
+    }
+
+    fn load(&mut self, ctx: &egui::Context) {
         if self.loading {
             return;
         }
@@ -699,6 +725,13 @@ mod tests {
 
     fn session(game: &str, start: &str, secs: f64) -> Session {
         serde_json::from_value(serde_json::json!({"game": game, "start": start, "secs": secs, "avg_fps": 100.0, "low1_fps": 60.0, "low01_fps": 40.0, "hitches": 0, "max_cpu_temp": null, "max_gpu_temp": null})).unwrap()
+    }
+
+    #[test]
+    fn other_programs() {
+        let e = |exe: &str, title: &str| Entry { exe: exe.into(), title: title.into(), ..Default::default() };
+        assert!(not_a_game(&e("lm studio.exe", "LM Studio")) && not_a_game(&e("comfy-desktop-setup.exe", "X")) && not_a_game(&e("", "3DMark Demo")));
+        assert!(!not_a_game(&e("forzahorizon6.exe", "Forza Horizon 6")) && !not_a_game(&e("gowr.exe", "God of War Ragnarök")));
     }
 
     #[test]

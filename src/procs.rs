@@ -120,8 +120,8 @@ fn parse(buf: &[u8]) -> Vec<Raw> {
 }
 
 /// Starts the sampler; `active` returns whether the tab is being looked at (the thread
-/// idles otherwise), `repaint` is called after each sample.
-pub fn start(active: impl Fn() -> bool + Send + 'static, repaint: impl Fn() + Send + 'static) -> Shared {
+/// idles otherwise), `repaint` is called after each sample, one every `period`.
+pub fn start(period: Duration, active: impl Fn() -> bool + Send + 'static, repaint: impl Fn() + Send + 'static) -> Shared {
     let shared: Shared = Arc::new(Mutex::new(Snapshot::default()));
     let out = shared.clone();
     std::thread::Builder::new()
@@ -144,6 +144,7 @@ pub fn start(active: impl Fn() -> bool + Send + 'static, repaint: impl Fn() + Se
                 let now = Instant::now();
                 let dt = now.duration_since(prev_t).as_secs_f64().max(0.001);
                 let raws = parse(&buf);
+                let first = prev.is_empty();
                 let mut procs = Vec::with_capacity(raws.len());
                 let mut total = 0.0;
                 let mut next = HashMap::with_capacity(raws.len());
@@ -170,7 +171,9 @@ pub fn start(active: impl Fn() -> bool + Send + 'static, repaint: impl Fn() + Se
                     s.taken = Some(now);
                 }
                 repaint();
-                std::thread::sleep(Duration::from_secs(1).saturating_sub(now.elapsed()));
+                // The first reading has no CPU shares yet: the second one follows soon.
+                let pause = if first { period.min(Duration::from_secs(1)) } else { period };
+                std::thread::sleep(pause.saturating_sub(now.elapsed()));
             }
         })
         .expect("spawn process sampler");

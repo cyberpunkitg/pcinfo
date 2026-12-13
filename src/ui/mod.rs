@@ -16,6 +16,7 @@ pub mod theme;
 mod dashboard;
 mod games;
 mod home;
+mod home_side;
 mod updates;
 
 use crate::collect::{Loader, board, cpu, display as display_info, gpu, overview, pcie, stability, storage};
@@ -1077,7 +1078,9 @@ impl App {
             let st = self.sensors.lock().unwrap();
             (st.snapshot.clone(), st.last_sample)
         };
-        match self.home.show(ui, &self.board, &snap, now, &names, checkup) {
+        let notes: Vec<home_side::Note> = items.into_iter().map(|(tab, tab_name, _, row)| home_side::Note { tab, tab_name, row }).collect();
+        let side = home_side::Side { notes: &notes, checkup, game: self.games_ui.last_played(ui.ctx()) };
+        match self.home.show(ui, &self.board, &snap, now, &names, &side) {
             Some(home::Go::Overview) => self.open(Tab::Overview),
             Some(home::Go::Part(p)) => self.open(match p {
                 dashboard::Part::Cpu => Tab::Cpu,
@@ -1086,6 +1089,11 @@ impl App {
                 dashboard::Part::Storage => Tab::Storage,
             }),
             Some(home::Go::Device(d)) => self.open_device(d),
+            Some(home::Go::Tab(t)) => self.open(t),
+            Some(home::Go::Game(g)) => {
+                self.games_ui.open(g);
+                self.open(Tab::Games);
+            }
             None => {}
         }
     }

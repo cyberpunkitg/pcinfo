@@ -63,7 +63,7 @@ impl ProcessesUi {
         let active = Arc::new(AtomicBool::new(false));
         let a = active.clone();
         let c = ctx.clone();
-        let data = procs::start(move || a.load(Ordering::Relaxed), move || c.request_repaint());
+        let data = procs::start(std::time::Duration::from_secs(1), move || a.load(Ordering::Relaxed), move || c.request_repaint());
         ProcessesUi { data, active, sort: Col::Cpu, desc: true, grouped: false, selected: None, paths: HashMap::new(), confirm_end: None, message: None }
     }
 

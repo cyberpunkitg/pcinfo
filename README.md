@@ -38,6 +38,9 @@ resizes) and to say what is on a fan header, SATA or rear port; the result is sa
 `%LOCALAPPDATA%\pcinfo\layouts`. To add a board, put such a file in `layouts/` next to `pcinfo.exe`; its `product`
 must be part of the board's SMBIOS product name.
 
+**Home** shows the board with its devices, the live cards, and beside the board what needs attention, the last game and
+what keeps the PC busy (the limit, the network, the top programs).
+
 **Games**: play time per day and frame rates per session for every game, and the settings of AMD Software: Anti-Lag,
 Chill, Boost, Enhanced Sync, VSync, FPS limit, Fluid Motion Frames, FSR upgrades, Super Resolution, sharpening,
 anti-aliasing, tessellation, video upscaling, FreeSync, scaling, color. "All games" changes them for the whole GPU;
