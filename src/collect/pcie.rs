@@ -106,6 +106,11 @@ fn device_section(devs: &[PciDevice], i: usize, collapsed: bool) -> Section {
 /// `vendor_link` is the (generation, lanes) the GPU driver reports, needed for cards with
 /// a built-in PCIe switch, whose slot link Windows does not expose.
 pub fn gpu_bus_section(devs: &[PciDevice], g: usize, vendor_link: Option<(u32, u32)>, title: impl Into<String>) -> Section {
+    bus_section(devs, g, vendor_link, title, &crate::board::topology::own_lanes(devs))
+}
+
+/// `own_lanes`: devices known to sit in slots that do not share lanes with the card.
+fn bus_section(devs: &[PciDevice], g: usize, vendor_link: Option<(u32, u32)>, title: impl Into<String>, own_lanes: &[usize]) -> Section {
     let gpu = &devs[g];
     let top = pci::card_top(devs, g);
     let has_switch = top != g;
@@ -164,7 +169,9 @@ pub fn gpu_bus_section(devs: &[PciDevice], g: usize, vendor_link: Option<(u32, u
         s.kv("Root port", devs[r].bdf());
     }
 
-    let neighbours = root.map(|r| pci::lane_group_neighbours(devs, r)).unwrap_or_default();
+    // A neighbouring root port alone proves nothing: a card on all 16 lanes leaves none to share.
+    let mut neighbours = root.filter(|_| width < 16).map(|r| pci::lane_group_neighbours(devs, r)).unwrap_or_default();
+    neighbours.retain(|n| !own_lanes.contains(n));
     for &n in &neighbours {
         let d = &devs[n];
         let port = pci::root_port(devs, n).map(|r| devs[r].bdf()).unwrap_or_default();
@@ -225,4 +232,30 @@ pub fn gpu_bus_section(devs: &[PciDevice], g: usize, vendor_link: Option<(u32, u
         );
     }
     s
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn who_shares_the_slot_lanes() {
+        let dev = |addr, class: (u8, u8), parent, name: &str| PciDevice { addr: Some(addr), base_class: class.0, sub_class: class.1, parent, name: name.into(), ..Default::default() };
+        let mut devs = vec![
+            dev((0, 1, 1), (6, 4), None, "root 1"),
+            dev((1, 0, 0), (3, 0), Some(0), "Card"),
+            dev((0, 1, 2), (6, 4), None, "root 2"),
+            dev((4, 0, 0), (1, 8), Some(2), "SSD A"),
+            dev((0, 1, 3), (6, 4), None, "root 3"),
+            dev((5, 0, 0), (1, 8), Some(4), "SSD B"),
+        ];
+        (devs[1].max_width, devs[1].max_speed, devs[1].cur_speed) = (16, 5, 5);
+        let mut shares = |width, own: &[usize]| {
+            devs[1].cur_width = width;
+            bus_section(&devs, 1, None, "", own).rows.iter().filter(|r| r.key == "Shares slot lanes with").map(|r| r.value[..5].to_string()).collect::<Vec<_>>()
+        };
+        assert!(shares(16, &[]).is_empty());
+        assert_eq!(shares(8, &[]), ["SSD A", "SSD B"]);
+        assert_eq!(shares(8, &[3]), ["SSD B"]);
+    }
 }

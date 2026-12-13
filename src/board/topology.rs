@@ -275,6 +275,21 @@ impl Found<'_> {
 }
 
 /// Puts the PCI devices into the layout's slots. Returns the PCI devices that got a place.
+/// Devices in slots that have lanes of their own, by the layout of this board. Empty when the
+/// layout does not say which slots share lanes.
+pub fn own_lanes(devs: &[PciDevice]) -> Vec<usize> {
+    let t = smbios::read();
+    layout::load(&t.board).map(|(l, _)| own_lanes_by(&l, &t.slots, devs)).unwrap_or_default()
+}
+
+fn own_lanes_by(l: &BoardLayout, slots: &[Slot], devs: &[PciDevice]) -> Vec<usize> {
+    if l.elements().all(|(_, e)| e.shares_lanes_with.is_none()) {
+        return Vec::new();
+    }
+    let own = |s: &&Slot| l.m2_slots.iter().chain(&l.pcie_slots).any(|e| same_slot(e, &s.name) && e.shares_lanes_with.is_none());
+    slots.iter().filter(own).filter_map(|s| s.addr).flat_map(|a| in_slot(devs, a)).collect()
+}
+
 fn place_slots(l: &mut BoardLayout, slots: &[Slot], f: &Found) -> Vec<usize> {
     let mut used: Vec<usize> = Vec::new();
     for s in slots {
@@ -554,6 +569,18 @@ mod tests {
         assert_eq!(l.m2_slots[1].status, Status::Empty);
         warn_shared(&mut l);
         assert!(l.pcie_slots[0].warning.is_some() && l.m2_slots[0].warning.is_some() && l.m2_slots[1].warning.is_none());
+    }
+
+    #[test]
+    fn lanes_by_layout() {
+        let devs = tree();
+        let slot = |name: &str| [Slot { name: name.into(), in_use: Some(true), addr: Some((0, 1, 2)) }];
+        // In this board's layout M.2_1 takes lanes from the card, M.2_2 has its own.
+        assert!(!own_lanes_by(&board(), &slot("M.2_1(SOCKET3)"), &devs).contains(&5));
+        assert!(own_lanes_by(&board(), &slot("M.2_2(SOCKET3)"), &devs).contains(&5));
+        let mut l = board();
+        l.m2_slots[0].shares_lanes_with = None;
+        assert!(own_lanes_by(&l, &slot("M.2_2(SOCKET3)"), &devs).is_empty(), "the layout says nothing about lanes");
     }
 
     #[test]
