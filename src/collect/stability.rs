@@ -816,6 +816,46 @@ fn incident_details(inc: &Incident) -> String {
 
 // ---------------------------------------------------------------------------
 
+/// The crashes found by the last `collect`, for Home.
+#[derive(Clone, Default)]
+pub struct History {
+    /// Newest first: local time, what happened, whether it is red (else yellow).
+    pub crashes: Vec<(NaiveDateTime, String, bool)>,
+    /// How far back the logs go.
+    pub since: Option<NaiveDateTime>,
+}
+
+static HISTORY: std::sync::Mutex<Option<std::sync::Arc<History>>> = std::sync::Mutex::new(None);
+
+/// None until the crash history was read for the first time.
+pub fn history() -> Option<std::sync::Arc<History>> {
+    HISTORY.lock().unwrap_or_else(|e| e.into_inner()).clone()
+}
+
+/// What counts as a crash there: reports without a visible failure do not.
+fn crash_list(incidents: &[Incident], apps: &[AppCrash]) -> Vec<(NaiveDateTime, String, bool)> {
+    let local = |t: DateTime<Utc>| t.with_timezone(&Local).naive_local();
+    let mut out: Vec<_> = incidents
+        .iter()
+        .filter(|i| matches!(i.kind, Kind::Bsod | Kind::WheaFatal | Kind::Unexpected | Kind::GpuTimeout))
+        .map(|i| (local(i.start), incident_title(i), i.kind.level() == Level::Bad))
+        .chain(apps.iter().filter(|a| a.gpu.is_some()).map(|a| (local(a.time), format!("{} crashed in the graphics driver", a.app), false)))
+        .collect();
+    out.sort_by_key(|c| std::cmp::Reverse(c.0));
+    out
+}
+
+/// How serious the crashes of one kind are today: after a quiet week red becomes yellow, after
+/// a quiet month they are only history.
+fn faded(level: Level, last: DateTime<Utc>, now: DateTime<Utc>) -> Level {
+    match (now - last).num_days() {
+        ..7 => level,
+        7..30 if level == Level::Bad => Level::Warn,
+        7..30 => level,
+        _ => Level::Normal,
+    }
+}
+
 pub fn collect() -> Vec<Section> {
     let c = collect_records();
     let incidents = group(c.records);
@@ -827,6 +867,8 @@ pub fn collect() -> Vec<Section> {
     // Summary
     let mut sum = Section::new("Summary");
     let since = c.oldest_log.into_iter().chain(incidents.iter().map(|i| i.start)).min();
+    let history = History { crashes: crash_list(&incidents, &apps), since: since.map(|t| t.with_timezone(&Local).naive_local()) };
+    *HISTORY.lock().unwrap_or_else(|e| e.into_inner()) = Some(std::sync::Arc::new(history));
     if let Some(s) = since {
         sum.kv("Covered", format!("Since {} (older events have rotated out of the Windows logs)", s.with_timezone(&Local).format("%Y-%m-%d")));
     }
@@ -849,7 +891,7 @@ pub fn collect() -> Vec<Section> {
             sum.kv_level(label, "None", lvl, None);
             continue;
         }
-        let lvl = if recent == 0 { Level::Normal } else { k.level() };
+        let lvl = last.map_or(Level::Normal, |t| faded(k.level(), t, now));
         let last = last.map(|t| t.with_timezone(&Local).format("%Y-%m-%d").to_string()).unwrap_or_default();
         sum.kv_level(label, format!("{n} ({recent} in the last 30 days, last on {last})"), lvl, None);
     }
@@ -1005,4 +1047,19 @@ pub fn collect() -> Vec<Section> {
     }
 
     vec![sum, inc_sec, meanings, app_sec, src]
+}
+
+#[cfg(test)]
+mod fade_tests {
+    use super::*;
+
+    #[test]
+    fn old_crashes_fade() {
+        let now = Utc.with_ymd_and_hms(2026, 12, 13, 12, 0, 0).unwrap();
+        let at = |days| now - Duration::days(days);
+        assert!(faded(Level::Bad, at(2), now) == Level::Bad);
+        assert!(faded(Level::Bad, at(11), now) == Level::Warn);
+        assert!(faded(Level::Warn, at(11), now) == Level::Warn);
+        assert!(faded(Level::Bad, at(40), now) == Level::Normal);
+    }
 }

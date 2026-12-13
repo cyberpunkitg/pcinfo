@@ -1064,6 +1064,13 @@ impl App {
 
     /// The start page: the board in the middle, the live cards beside it.
     fn home_tab(&mut self, ui: &mut Ui) {
+        if self.home.histories_due() {
+            let ctx = ui.ctx().clone();
+            if let Some(l) = self.loader(Tab::Crash) {
+                l.reload(move || ctx.request_repaint());
+            }
+            self.games_ui.load(ui.ctx());
+        }
         let overview = self.loader(Tab::Overview).and_then(|l| l.get()).map(|(s, _)| s);
         let row = |t: &str, k: &str| overview.as_ref()?.iter().find(|s| s.title == t)?.rows.iter().find(|r| r.key == k).map(|r| r.value.clone());
         let names = dashboard::Names {

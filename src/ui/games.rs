@@ -167,7 +167,8 @@ impl GamesUi {
         self.draft.clear();
     }
 
-    fn load(&mut self, ctx: &egui::Context) {
+    /// Reads the play history again; the list on screen stays until it is in.
+    pub fn load(&mut self, ctx: &egui::Context) {
         if self.loading {
             return;
         }
@@ -605,6 +606,37 @@ fn line(ui: &mut Ui, open: bool, title: &str, sub: &str, mark: Option<(&str, Col
     resp.on_hover_cursor(egui::CursorIcon::PointingHand)
 }
 
+/// The last session against the ones before it.
+#[derive(Debug, PartialEq)]
+pub struct Change {
+    /// Percent.
+    pub fps: f64,
+    pub low1: f64,
+    /// Degrees, when both sides know the temperature.
+    pub gpu_temp: Option<f64>,
+    /// How many sessions it is compared with.
+    pub with: usize,
+}
+
+/// Sessions under five minutes say little and are left out; None without two longer ones.
+pub fn change(list: &[Session]) -> Option<Change> {
+    let long: Vec<&Session> = list.iter().filter(|s| s.secs >= 300.0 && s.avg_fps > 0.0 && s.low1_fps > 0.0).collect();
+    let (last, before) = long.split_last()?;
+    let before = &before[before.len().saturating_sub(10)..];
+    // Weighted by time.
+    let mean = |f: &dyn Fn(&Session) -> Option<f64>| {
+        let (sum, secs) = before.iter().filter_map(|s| Some((f(s)? * s.secs, s.secs))).fold((0.0, 0.0), |a, b| (a.0 + b.0, a.1 + b.1));
+        (secs > 0.0).then(|| sum / secs)
+    };
+    let percent = |now: f64, old: f64| (now / old - 1.0) * 100.0;
+    Some(Change {
+        fps: percent(last.avg_fps, mean(&|s| Some(s.avg_fps))?),
+        low1: percent(last.low1_fps, mean(&|s| Some(s.low1_fps))?),
+        gpu_temp: last.max_gpu_temp.zip(mean(&|s| s.max_gpu_temp)).map(|(a, b)| a - b),
+        with: before.len(),
+    })
+}
+
 /// Hours per day as bars.
 fn day_bars(ui: &mut Ui, days: &[f32], today: NaiveDate) {
     let pal = theme::p();
@@ -725,6 +757,15 @@ mod tests {
 
     fn session(game: &str, start: &str, secs: f64) -> Session {
         serde_json::from_value(serde_json::json!({"game": game, "start": start, "secs": secs, "avg_fps": 100.0, "low1_fps": 60.0, "low01_fps": 40.0, "hitches": 0, "max_cpu_temp": null, "max_gpu_temp": null})).unwrap()
+    }
+
+    #[test]
+    fn last_session_against_the_others() {
+        let s = |secs, fps, low, temp| Session { avg_fps: fps, low1_fps: low, max_gpu_temp: temp, ..session("a.exe", "2026-12-13 10:00", secs) };
+        assert_eq!(change(&[s(600.0, 100.0, 50.0, None), s(60.0, 10.0, 5.0, None)]), None);
+        let c = change(&[s(600.0, 90.0, 40.0, Some(60.0)), s(60.0, 999.0, 999.0, None), s(600.0, 110.0, 60.0, None), s(900.0, 110.0, 40.0, Some(63.0))]).unwrap();
+        assert!((c.fps - 10.0).abs() < 0.01 && (c.low1 + 20.0).abs() < 0.01, "{c:?}");
+        assert_eq!((c.gpu_temp, c.with), (Some(3.0), 2));
     }
 
     #[test]

@@ -75,6 +75,13 @@ pub fn sessions() -> Vec<Session> {
     SESSIONS.lock().unwrap_or_else(|e| e.into_inner()).get_or_insert_with(|| crate::tuning::store::read_json(FILE).unwrap_or_default()).clone()
 }
 
+/// The session with the best average of a day ("YYYY-mm-dd").
+pub fn best_of(day: &str) -> Option<Session> {
+    let mut g = SESSIONS.lock().unwrap_or_else(|e| e.into_inner());
+    let list = g.get_or_insert_with(|| crate::tuning::store::read_json(FILE).unwrap_or_default());
+    list.iter().filter(|s| s.start.starts_with(day)).max_by(|a, b| a.avg_fps.total_cmp(&b.avg_fps)).cloned()
+}
+
 fn save(s: Session) {
     let mut g = SESSIONS.lock().unwrap_or_else(|e| e.into_inner());
     let list = g.get_or_insert_with(|| crate::tuning::store::read_json(FILE).unwrap_or_default());

@@ -52,9 +52,21 @@ pub struct HomeUi {
     /// The card under the mouse, to light up its place on the board.
     part: Option<Part>,
     busy: Busy,
+    /// When the crash and play histories were read last.
+    read: Option<std::time::Instant>,
 }
 
 impl HomeUi {
+    /// Whether the crash and play histories should be read again: every half hour while Home is
+    /// on the screen, as PC Info may run in the tray for days.
+    pub fn histories_due(&mut self) -> bool {
+        let due = self.read.is_some_and(|t| t.elapsed().as_secs() >= 1800);
+        if due || self.read.is_none() {
+            self.read = Some(std::time::Instant::now());
+        }
+        due
+    }
+
     pub fn show(&mut self, ui: &mut Ui, board: &Board, snap: &[Sensor], now: f64, names: &Names, side: &Side) -> Option<Go> {
         let mut go = None;
         let mut part = None;

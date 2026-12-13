@@ -5,11 +5,12 @@ use super::Tab;
 use super::games::Entry;
 use super::home::{Checkup, Go};
 use super::theme::{self, icon};
+use crate::collect::stability::History;
 use crate::model::{Level, Row};
 use crate::procs;
 use crate::radeon;
-use crate::sensors::{Sensor, Unit, limiter};
-use chrono::{Local, NaiveDateTime};
+use crate::sensors::{Sensor, Unit, limiter, records};
+use chrono::{Local, NaiveDate, NaiveDateTime};
 use egui::{Align2, Color32, FontId, RichText, Sense, Ui, pos2, vec2};
 use std::collections::HashMap;
 use std::sync::atomic::{AtomicU64, Ordering};
@@ -17,8 +18,12 @@ use std::sync::{Arc, OnceLock};
 use std::time::{Duration, Instant};
 
 const LINE: f32 = 22.0;
+/// A line with the space under it.
+const STEP: f32 = LINE + 2.0;
 /// Height of a block without its lines: the card's margins, the heading and the gap above.
-const FRAME: f32 = 62.0;
+const FRAME: f32 = 58.0;
+/// Days in the stability strip.
+const DAYS: i64 = 30;
 
 /// One thing from the Checkup.
 pub struct Note {
@@ -137,12 +142,11 @@ fn line(ui: &mut Ui, dot: Option<Color32>, left: &str, right: &str, colors: (Col
     if click { resp.on_hover_cursor(egui::CursorIcon::PointingHand) } else { resp }
 }
 
-fn block(ui: &mut Ui, left: &mut f32, lines: usize, add: impl FnOnce(&mut Ui)) {
-    let need = FRAME + lines as f32 * LINE;
-    if *left < need {
+/// A card with a heading and `lines` lines, if it ends above `bottom`.
+fn block(ui: &mut Ui, bottom: f32, lines: usize, add: impl FnOnce(&mut Ui)) {
+    if bottom - ui.cursor().top() < FRAME + lines as f32 * STEP {
         return;
     }
-    *left -= need;
     ui.add_space(8.0);
     theme::card(ui, |ui| {
         ui.spacing_mut().item_spacing.y = 2.0;
@@ -151,20 +155,30 @@ fn block(ui: &mut Ui, left: &mut f32, lines: usize, add: impl FnOnce(&mut Ui)) {
 }
 
 /// Draws the blocks into `height`; the most useful ones come first.
-pub fn show(ui: &mut Ui, mut height: f32, side: &Side, snap: &[Sensor], busy: &Busy) -> Option<Go> {
+pub fn show(ui: &mut Ui, height: f32, side: &Side, snap: &[Sensor], busy: &Busy) -> Option<Go> {
     let mut go = None;
-    attention(ui, &mut height, side, &mut go);
+    let bottom = ui.cursor().top() + height;
+    attention(ui, bottom, side, &mut go);
     if let Some(g) = side.game {
-        last_game(ui, &mut height, g, &mut go);
+        last_game(ui, bottom, g, &mut go);
     }
-    now(ui, &mut height, snap, busy, &mut go);
+    now(ui, bottom, snap, busy, &mut go);
+    day(ui, bottom, &mut go);
     go
 }
 
-fn attention(ui: &mut Ui, height: &mut f32, side: &Side, go: &mut Option<Go>) {
+/// The first `n` notes: red ones first, then one per tab before a tab gets a second one.
+fn pick(notes: &[Note], n: usize) -> Vec<&Note> {
+    let rank = |i: usize| (notes[i].row.level != Level::Bad, notes[..i].iter().filter(|x| x.tab == notes[i].tab).count(), i);
+    let mut order: Vec<usize> = (0..notes.len()).collect();
+    order.sort_by_key(|i| rank(*i));
+    order.into_iter().take(n).map(|i| &notes[i]).collect()
+}
+
+fn attention(ui: &mut Ui, bottom: f32, side: &Side, go: &mut Option<Go>) {
     let pal = theme::p();
     let n = side.notes.len().min(3);
-    block(ui, height, n.max(1), |ui| {
+    block(ui, bottom, n.max(1), |ui| {
         let more = side.notes.len() - n;
         let link = (more > 0).then(|| format!("{more} more"));
         if head(ui, icon::WARNING_CIRCLE, "Needs attention", link.as_deref()) {
@@ -174,7 +188,7 @@ fn attention(ui: &mut Ui, height: &mut f32, side: &Side, go: &mut Option<Go>) {
             let (text, c) = if side.checkup.loading { ("Still checking…", pal.weak) } else { ("Nothing to fix found.", pal.good) };
             line(ui, Some(c), text, "", (pal.text, pal.weak), false);
         }
-        for x in &side.notes[..n] {
+        for x in pick(side.notes, n) {
             let c = if x.row.level == Level::Bad { pal.bad } else { pal.warn };
             let mut tip = format!("{}: {}\n{}", x.row.key, x.row.value, x.tab_name);
             if let Some(h) = &x.row.hint {
@@ -189,11 +203,11 @@ fn attention(ui: &mut Ui, height: &mut f32, side: &Side, go: &mut Option<Go>) {
     });
 }
 
-fn last_game(ui: &mut Ui, height: &mut f32, g: &Entry, go: &mut Option<Go>) {
+fn last_game(ui: &mut Ui, bottom: f32, g: &Entry, go: &mut Option<Go>) {
     let pal = theme::p();
     let active = radeon::status().active.filter(|a| a.exe == g.exe);
     let s = g.sessions.last();
-    block(ui, height, 2 + s.is_some() as usize + active.is_some() as usize, |ui| {
+    block(ui, bottom, 2 + 2 * s.is_some() as usize + active.is_some() as usize, |ui| {
         if head(ui, icon::GAME_CONTROLLER, "Last game", Some("Games")) {
             *go = Some(Go::Game(g.key().to_string()));
         }
@@ -201,9 +215,16 @@ fn last_game(ui: &mut Ui, height: &mut f32, g: &Entry, go: &mut Option<Go>) {
         let c = (pal.text, pal.weak);
         let mut hit = line(ui, None, &g.title, &when, c, true).clicked();
         if let Some(s) = s {
-            let fps = format!("{:.0} FPS, 1 % low {:.0}", s.avg_fps, s.low1_fps);
+            let day = s.start.get(..10).and_then(|d| NaiveDate::parse_from_str(d, "%Y-%m-%d").ok());
+            let mut fps = format!("{:.0} FPS, 1 % low {:.0}", s.avg_fps, s.low1_fps);
+            // Not every session is recorded: say when these numbers are older.
+            if let Some(d) = day.filter(|d| g.last.is_some_and(|l| l.date() != *d)) {
+                fps += &format!(" on {}", d.format("%d.%m"));
+            }
             let tip = format!("The last session PC Info recorded: {}, {} slow frames over 50 ms.", s.start, s.hitches);
             hit |= line(ui, None, "Frame rate", &fps, (pal.weak, pal.text), true).on_hover_text(tip).clicked();
+            let (text, c, tip) = compare(&g.sessions);
+            hit |= line(ui, None, "Against before", &text, (pal.weak, c), true).on_hover_text(tip).clicked();
         }
         let time = format!("{} of {}", super::games::span_text(g.two_weeks as i64), super::games::span_text(g.minutes));
         hit |= line(ui, None, "Last two weeks", &time, (pal.weak, pal.text), true).on_hover_text("Play time in the last two weeks, of all play time known.").clicked();
@@ -216,14 +237,30 @@ fn last_game(ui: &mut Ui, height: &mut f32, g: &Entry, go: &mut Option<Go>) {
     });
 }
 
-fn now(ui: &mut Ui, height: &mut f32, snap: &[Sensor], busy: &Busy, go: &mut Option<Go>) {
+/// The last session against the ones before: text, color, explanation.
+fn compare(list: &[crate::fps_log::Session]) -> (String, Color32, String) {
+    let pal = theme::p();
+    let Some(c) = super::games::change(list) else {
+        return ("nothing to compare with yet".into(), pal.weak, "Needs two recorded sessions of five minutes or more.".into());
+    };
+    let mut t = format!("FPS {:+.0} %, 1 % low {:+.0} %", c.fps, c.low1);
+    if let Some(d) = c.gpu_temp {
+        t += &format!(", GPU {d:+.0} °C");
+    }
+    let color = if c.fps <= -10.0 || c.low1 <= -25.0 { pal.warn } else { pal.text };
+    let n = c.with;
+    let tip = format!("The last recorded session of five minutes or more against the {n} before it. Other graphics settings or another place in the game change it too.");
+    (t, color, tip)
+}
+
+fn now(ui: &mut Ui, bottom: f32, snap: &[Sensor], busy: &Busy, go: &mut Option<Go>) {
     let pal = theme::p();
     let limit = limiter::verdict(snap);
     let net = traffic(snap);
     let ping = snap.iter().find(|s| s.id == "net.ping.internet").or_else(|| snap.iter().find(|s| s.id.starts_with("net.ping.")));
-    let programs = busy.top(3);
-    // Always room for three programs, so the block does not jump with their number.
-    block(ui, height, 1 + net.is_some() as usize + 3, |ui| {
+    let programs = busy.top(2);
+    // Always room for two programs, so the block does not jump with their number.
+    block(ui, bottom, 1 + net.is_some() as usize + 2, |ui| {
         if head(ui, icon::PULSE, "Right now", Some("Processes")) {
             *go = Some(Go::Tab(Tab::Processes));
         }
@@ -238,11 +275,149 @@ fn now(ui: &mut Ui, height: &mut f32, snap: &[Sensor], busy: &Busy, go: &mut Opt
                 *go = Some(Go::Tab(Tab::NetAudio));
             }
         }
-        for i in 0..3 {
+        for i in 0..2 {
             let (name, cpu) = programs.get(i).map_or((if i == 0 { "Looking at the programs…" } else { "" }, String::new()), |(n, c)| (n.as_str(), format!("{c:.0} % CPU")));
             line(ui, None, name, &cpu, (pal.weak, pal.text), false);
         }
     });
+}
+
+/// Today's records and the stability strip side by side, down to the end of the board. Only the
+/// strip when there is no room for both.
+fn day(ui: &mut Ui, bottom: f32, go: &mut Option<Go>) {
+    const GAP: f32 = 10.0;
+    let room = bottom - ui.cursor().top();
+    // Of the frame, 10 are the gap above and 24 the card's margins.
+    let full = FRAME + 3.0 * STEP;
+    let w = ui.available_width();
+    let inner = |h: f32| h - 10.0 - 24.0;
+    if room >= full && w >= 420.0 {
+        let h = inner(if room.is_finite() { room } else { full });
+        ui.add_space(8.0);
+        ui.horizontal_top(|ui| {
+            ui.spacing_mut().item_spacing.x = GAP;
+            let size = vec2(((w - GAP) / 2.0).floor(), h + 24.0);
+            let down = egui::Layout::top_down(egui::Align::Min);
+            ui.allocate_ui_with_layout(size, down, |ui| filled(ui, h, |ui| records(ui, go)));
+            ui.allocate_ui_with_layout(size, down, |ui| filled(ui, h, |ui| stability(ui, go)));
+        });
+    } else if room >= FRAME + STEP {
+        ui.add_space(8.0);
+        filled(ui, inner(if room.is_finite() { room } else { full }), |ui| stability(ui, go));
+    }
+}
+
+/// A card whose content is `h` high.
+fn filled(ui: &mut Ui, h: f32, add: impl FnOnce(&mut Ui)) {
+    theme::card(ui, |ui| {
+        ui.spacing_mut().item_spacing.y = 2.0;
+        ui.set_min_height(h);
+        ui.set_max_height(h);
+        add(ui);
+    });
+}
+
+fn records(ui: &mut Ui, go: &mut Option<Go>) {
+    let pal = theme::p();
+    if head(ui, icon::TROPHY, "Today's records", Some("Sensors")) {
+        *go = Some(Go::Tab(Tab::Sensors));
+    }
+    let day = records::today();
+    for (name, temp, power) in [("CPU", "cpu.temp", "cpu.power"), ("GPU", "gpu.temp", "gpu.power")] {
+        let (t, w) = (day.get(temp), day.get(power));
+        let text: Vec<String> = [t.map(|p| format!("{:.0} °C", p.value)), w.map(|p| format!("{:.0} W", p.value))].into_iter().flatten().collect();
+        let mut tip = String::from("The highest values of today while PC Info was running.");
+        for (what, p) in [("Temperature", t), ("Power", w)] {
+            if let Some(p) = p {
+                tip += &format!("\n{what}: at {}", p.at);
+            }
+        }
+        let text = if text.is_empty() { "no sensor".into() } else { text.join("  ") };
+        line(ui, None, name, &text, (pal.weak, pal.text), false).on_hover_text(tip);
+    }
+    let today = Local::now().format("%Y-%m-%d").to_string();
+    let best = crate::fps_log::best_of(&today);
+    let (text, tip) = match &best {
+        Some(s) => (format!("{:.0} FPS", s.avg_fps), format!("The best average of a game session recorded today: {} at {}.", s.game, s.start)),
+        None => ("no game recorded".into(), "Sessions are recorded while the overlay runs or with recording on in Settings → Game sessions.".into()),
+    };
+    line(ui, None, "Best FPS", &text, (pal.weak, if best.is_some() { pal.text } else { pal.weak }), false).on_hover_text(tip);
+}
+
+/// "11 days without a crash".
+fn quiet(h: &History, today: NaiveDate) -> String {
+    let days = |n: i64| format!("{n} day{}", if n == 1 { "" } else { "s" });
+    match (h.crashes.first(), h.since) {
+        (Some(c), _) => match (today - c.0.date()).num_days() {
+            ..=0 => "a crash today".into(),
+            n => format!("{} without a crash", days(n)),
+        },
+        (None, Some(s)) => format!("no crash in {}", days((today - s.date()).num_days().max(1))),
+        (None, None) => "no crash known".into(),
+    }
+}
+
+/// One bar per day of the last month: green without a crash, red or yellow with one.
+fn stability(ui: &mut Ui, go: &mut Option<Go>) {
+    let pal = theme::p();
+    let today = Local::now().date_naive();
+    let h = crate::collect::stability::history();
+    if head(ui, icon::SHIELD_CHECK, "Stability", Some("Crashes")) {
+        *go = Some(Go::Tab(Tab::Crash));
+    }
+    let Some(h) = h else {
+        line(ui, None, "Reading the Windows logs…", "", (pal.weak, pal.weak), false);
+        return;
+    };
+    let fresh = h.crashes.first().is_some_and(|c| (today - c.0.date()).num_days() < 7);
+    let tall = ui.available_height() >= STEP * 2.0;
+    if tall {
+        line(ui, Some(if fresh { pal.warn } else { pal.good }), &quiet(&h, today), "", (pal.text, pal.weak), false);
+    }
+    let (r, resp) = ui.allocate_exact_size(vec2(ui.available_width(), ui.available_height().max(14.0)), Sense::click());
+    let p = ui.painter();
+    let base = if tall { r.bottom() - 15.0 } else { r.bottom() };
+    let step = r.width() / DAYS as f32;
+    let mut tip = None;
+    for i in 0..DAYS {
+        let date = today - chrono::Duration::days(DAYS - 1 - i);
+        let x = r.left() + i as f32 * step;
+        let that_day = || h.crashes.iter().filter(|c| c.0.date() == date);
+        let known = h.since.is_some_and(|s| date >= s.date());
+        let color = match (that_day().next(), that_day().any(|c| c.2)) {
+            (_, true) => pal.bad,
+            (Some(_), _) => pal.warn,
+            _ if known => pal.good.gamma_multiply(0.45),
+            _ => pal.line,
+        };
+        p.rect_filled(egui::Rect::from_min_max(pos2(x + 1.0, r.top() + 2.0), pos2(x + step - 1.0, base)), 2.0, color);
+        if resp.hover_pos().is_some_and(|m| m.x >= x && m.x < x + step) {
+            let mut t = date.format("%a %d.%m").to_string();
+            for c in that_day() {
+                t += &format!("\n{} {}", c.0.format("%H:%M"), c.1);
+            }
+            if that_day().next().is_none() {
+                t += if known { ": no crash" } else { ": the Windows logs do not go back that far" };
+            }
+            tip = Some(t);
+        }
+    }
+    if tall {
+        let first = (today - chrono::Duration::days(DAYS - 1)).format("%d.%m").to_string();
+        for (pos, align, text) in [(r.left_bottom(), Align2::LEFT_BOTTOM, first.as_str()), (r.right_bottom(), Align2::RIGHT_BOTTOM, "today")] {
+            p.text(pos, align, text, FontId::proportional(10.5), pal.weak);
+        }
+    } else {
+        tip = tip.map(|t| format!("{}\n{t}", quiet(&h, today)));
+    }
+    let resp = resp.on_hover_cursor(egui::CursorIcon::PointingHand);
+    let clicked = resp.clicked();
+    if let Some(t) = tip {
+        resp.on_hover_text(t);
+    }
+    if clicked {
+        *go = Some(Go::Tab(Tab::Crash));
+    }
 }
 
 #[cfg(test)]
@@ -263,6 +438,26 @@ mod tests {
         let snap = [s("net.VPN.rx", 10.0), s("net.VPN.tx", 1.0), s("net.Wi-Fi 7.rx", 11.0), s("net.Wi-Fi 7.tx", 2.0), s("net.odd.rx", 99.0), Sensor::one("net.wifi0.rx", Unit::Mbps, 1201.0), Sensor::one("net.wifi0.tx", Unit::Mbps, 576.0)];
         assert_eq!(traffic(&snap).unwrap().0.id, "net.Wi-Fi 7.rx");
         assert!(traffic(&[]).is_none());
+    }
+
+    #[test]
+    fn days_without_a_crash() {
+        let t = |s: &str| NaiveDateTime::parse_from_str(s, "%Y-%m-%d %H:%M").unwrap();
+        let today = t("2026-12-13 00:00").date();
+        let h = |c: &[&str]| History { crashes: c.iter().map(|s| (t(s), "x".into(), true)).collect(), since: Some(t("2026-12-01 10:00")) };
+        assert_eq!(quiet(&h(&["2026-12-02 23:32", "2026-11-29 00:40"]), today), "11 days without a crash");
+        assert_eq!(quiet(&h(&["2026-12-12 23:32"]), today), "1 day without a crash");
+        assert_eq!(quiet(&h(&["2026-12-13 01:00"]), today), "a crash today");
+        assert_eq!(quiet(&h(&[]), today), "no crash in 12 days");
+    }
+
+    #[test]
+    fn notes_from_different_tabs() {
+        let note = |tab, key: &str, level| Note { tab, tab_name: "", row: Row { key: key.into(), value: String::new(), hint: None, level } };
+        let l = [note(Tab::Gpu, "a", Level::Warn), note(Tab::Gpu, "b", Level::Warn), note(Tab::Crash, "c", Level::Warn), note(Tab::Crash, "d", Level::Bad)];
+        let keys: Vec<&str> = pick(&l, 3).iter().map(|x| x.row.key.as_str()).collect();
+        assert_eq!(keys, ["d", "a", "c"]);
+        assert!(pick(&[], 0).is_empty());
     }
 
     #[test]

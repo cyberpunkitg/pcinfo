@@ -39,7 +39,8 @@ resizes) and to say what is on a fan header, SATA or rear port; the result is sa
 must be part of the board's SMBIOS product name.
 
 **Home** shows the board with its devices, the live cards, and beside the board what needs attention, the last game and
-what keeps the PC busy (the limit, the network, the top programs).
+what keeps the PC busy (the limit, the network, the top programs),
+today's highest temperatures and power, and the crashes of the last 30 days.
 
 **Games**: play time per day and frame rates per session for every game, and the settings of AMD Software: Anti-Lag,
 Chill, Boost, Enhanced Sync, VSync, FPS limit, Fluid Motion Frames, FSR upgrades, Super Resolution, sharpening,

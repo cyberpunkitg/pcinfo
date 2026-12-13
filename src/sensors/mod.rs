@@ -11,6 +11,7 @@ mod nvidia;
 mod pdh;
 pub mod limiter;
 pub mod ping;
+pub mod records;
 pub mod smu;
 pub mod spd;
 pub mod superio;
@@ -236,6 +237,7 @@ pub fn start(on_sample: impl Fn() + Send + 'static) -> Shared {
                     st.snapshot = Arc::new(st.sensors.clone());
                     csvlog::sample(&st.sensors);
                     alerts::check(&st.sensors, t);
+                    records::sample(&st.sensors);
                     st.interval
                 };
                 on_sample();
