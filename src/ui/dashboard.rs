@@ -1,11 +1,21 @@
-//! The top of Overview: a card per main part (CPU, each GPU, RAM, drives) with its name,
-//! one big live number, a few small ones and a sparkline of the last minute.
+//! The cards on Home: one per main part (CPU, each GPU, RAM, drives) with its name, one big
+//! live number, a few small ones and a sparkline of the last minute.
 
 use super::theme::{self, icon};
 use crate::sensors::Sensor;
 use egui::{Color32, RichText, Ui};
 
+/// What a card stands for: its place on the board and its tab.
+#[derive(Clone, Copy, PartialEq, Eq, Hash, Debug)]
+pub enum Part {
+    Cpu,
+    Gpu,
+    Memory,
+    Storage,
+}
+
 struct Card {
+    part: Part,
     icon: &'static str,
     title: String,
     name: String,
@@ -46,6 +56,7 @@ fn cards(snap: &[Sensor], now: f64, names: &Names) -> Vec<Card> {
             small.push(("Power", format!("{p:.0} W")));
         }
         out.push(Card {
+            part: Part::Cpu,
             icon: icon::CPU,
             title: "CPU".into(),
             name: names.cpu.clone(),
@@ -73,6 +84,7 @@ fn cards(snap: &[Sensor], now: f64, names: &Names) -> Vec<Card> {
             small.push(("Power", format!("{p:.0} W")));
         }
         out.push(Card {
+            part: Part::Gpu,
             icon: icon::GRAPHICS_CARD,
             title: "GPU".into(),
             name: g.to_string(),
@@ -95,6 +107,7 @@ fn cards(snap: &[Sensor], now: f64, names: &Names) -> Vec<Card> {
             small.push(("Speed", d));
         }
         out.push(Card {
+            part: Part::Memory,
             icon: icon::MEMORY,
             title: "Memory".into(),
             name: names.ram.clone(),
@@ -113,6 +126,7 @@ fn cards(snap: &[Sensor], now: f64, names: &Names) -> Vec<Card> {
         let active: f64 = snap.iter().filter(|s| s.id.starts_with("disk.") && s.id.ends_with(".active")).map(|s| s.value).fold(0.0, f64::max);
         small.push(("Busiest", format!("{active:.0}% active")));
         out.push(Card {
+            part: Part::Storage,
             icon: icon::HARD_DRIVES,
             title: "Storage".into(),
             name: hot.name.split_once(": ").map_or(hot.name.clone(), |(_, n)| n.to_string()),
@@ -135,59 +149,96 @@ pub struct Names {
     pub ram_speed: Option<String>,
 }
 
-pub fn show(ui: &mut Ui, snap: &[Sensor], now: f64, names: &Names) {
-    let list = cards(snap, now, names);
-    if list.is_empty() {
-        return;
-    }
-    let gap = 10.0;
-    let w = ui.available_width();
-    let per_row = ((w + gap) / (215.0 + gap)).floor().clamp(1.0, list.len() as f64 as f32) as usize;
-    let cw = (w - gap * (per_row as f32 - 1.0)) / per_row as f32;
-    for row in list.chunks(per_row) {
-        ui.with_layout(egui::Layout::left_to_right(egui::Align::Min), |ui| {
-            ui.spacing_mut().item_spacing.x = gap;
-            for c in row {
-                ui.allocate_ui_with_layout(egui::vec2(cw, 150.0), egui::Layout::top_down(egui::Align::Min), |ui| card(ui, c));
-            }
-        });
-        ui.add_space(gap);
-    }
-    ui.ctx().request_repaint_after(std::time::Duration::from_millis(1000));
+/// The card under the mouse and the one clicked.
+#[derive(Default, Clone, Copy, Debug)]
+pub struct Event {
+    pub hovered: Option<Part>,
+    pub clicked: Option<Part>,
 }
 
-fn card(ui: &mut Ui, c: &Card) {
-    let stroke = if c.hot { theme::p().warn } else { theme::p().line };
-    egui::Frame::new().fill(theme::p().card).stroke(egui::Stroke::new(1.0, stroke)).corner_radius(10.0).inner_margin(12.0).show(ui, |ui| {
+const GAP: f32 = 8.0;
+/// Height of a card without its sparkline.
+const CHROME: f32 = 104.0;
+
+/// The cards under each other (`per_row` 1) or in a grid. One column shares `height`, so
+/// four cards fit a 1080p window; what is left over goes to the sparklines.
+pub fn show(ui: &mut Ui, snap: &[Sensor], now: f64, names: &Names, per_row: usize, height: f32) -> Event {
+    let list = cards(snap, now, names);
+    let mut ev = Event::default();
+    if list.is_empty() {
+        ui.horizontal(|ui| {
+            ui.spinner();
+            ui.label("Waiting for the first readings…");
+        });
+        return ev;
+    }
+    let n = list.len().div_ceil(per_row) as f32;
+    let spark = ((height - GAP * (n - 1.0)) / n - CHROME).clamp(18.0, 90.0).floor();
+    let cw = (ui.available_width() - GAP * (per_row as f32 - 1.0)) / per_row as f32;
+    ui.spacing_mut().item_spacing = egui::vec2(GAP, GAP);
+    for row in list.chunks(per_row) {
+        ui.with_layout(egui::Layout::left_to_right(egui::Align::Min), |ui| {
+            for c in row {
+                ui.allocate_ui_with_layout(egui::vec2(cw, CHROME + spark), egui::Layout::top_down(egui::Align::Min), |ui| {
+                    let r = card(ui, c, spark);
+                    if r.hovered() {
+                        ev.hovered = Some(c.part);
+                    }
+                    if r.clicked() {
+                        ev.clicked = Some(c.part);
+                    }
+                });
+            }
+        });
+    }
+    ev
+}
+
+fn card(ui: &mut Ui, c: &Card, spark_h: f32) -> egui::Response {
+    let pal = theme::p();
+    let rect = egui::Rect::from_min_size(ui.cursor().min, egui::vec2(ui.available_width(), CHROME + spark_h));
+    let resp = ui.interact(rect, ui.scope_id().with(("card", c.part, &c.name)), egui::Sense::click()).on_hover_cursor(egui::CursorIcon::PointingHand);
+    let stroke = if resp.hovered() {
+        pal.accent
+    } else if c.hot {
+        pal.warn
+    } else {
+        pal.line
+    };
+    egui::Frame::new().fill(if resp.hovered() { pal.card_hi } else { pal.card }).stroke(egui::Stroke::new(1.0, stroke)).corner_radius(10.0).inner_margin(egui::Margin::symmetric(12, 8)).show(ui, |ui| {
         ui.set_width(ui.available_width());
+        ui.set_min_height(CHROME + spark_h - 18.0);
+        // Labels that can be selected would take the click from the card.
+        ui.style_mut().interaction.selectable_labels = false;
         ui.spacing_mut().item_spacing.y = 2.0;
         ui.horizontal(|ui| {
-            ui.label(RichText::new(c.icon).size(16.0).color(theme::p().accent));
-            ui.label(RichText::new(&c.title).size(12.0).strong().color(theme::p().weak));
+            ui.label(RichText::new(c.icon).size(16.0).color(pal.accent));
+            ui.label(RichText::new(&c.title).size(12.0).strong().color(pal.weak));
         });
-        ui.add(egui::Label::new(RichText::new(&c.name).size(13.5).color(theme::p().text)).truncate()).on_hover_text(&c.name);
+        ui.add(egui::Label::new(RichText::new(&c.name).size(13.0).color(pal.text)).truncate());
         ui.horizontal(|ui| {
-            let col = if c.hot { theme::p().warn } else { theme::p().text };
-            ui.label(RichText::new(&c.big).size(30.0).strong().color(col));
-            ui.label(RichText::new(c.big_label).size(12.0).color(theme::p().weak));
+            let col = if c.hot { pal.warn } else { pal.text };
+            ui.label(RichText::new(&c.big).size(24.0).strong().color(col));
+            ui.label(RichText::new(c.big_label).size(12.0).color(pal.weak));
         });
-        sparkline(ui, &c.spark, c.spark_max, ui.available_width());
-        ui.add_space(4.0);
+        sparkline(ui, &c.spark, c.spark_max, ui.available_width(), spark_h);
+        ui.add_space(2.0);
         ui.horizontal_wrapped(|ui| {
             ui.spacing_mut().item_spacing.x = 12.0;
             // One label per pair, so the wrapping row can move a whole pair to the next line.
             for (k, v) in &c.small {
                 let mut job = egui::text::LayoutJob::default();
-                job.append(k, 0.0, egui::TextFormat { font_id: egui::FontId::proportional(11.0), color: theme::p().weak, valign: egui::Align::Center, ..Default::default() });
-                job.append(v, 4.0, egui::TextFormat { font_id: egui::FontId::proportional(12.5), color: theme::p().text, valign: egui::Align::Center, ..Default::default() });
+                job.append(k, 0.0, egui::TextFormat { font_id: egui::FontId::proportional(11.0), color: pal.weak, valign: egui::Align::Center, ..Default::default() });
+                job.append(v, 4.0, egui::TextFormat { font_id: egui::FontId::proportional(12.5), color: pal.text, valign: egui::Align::Center, ..Default::default() });
                 ui.add(egui::Label::new(job).extend());
             }
         });
     });
+    resp
 }
 
-fn sparkline(ui: &mut Ui, pts: &[[f64; 2]], max: f64, w: f32) {
-    let (rect, _) = ui.allocate_exact_size(egui::vec2(w, 34.0), egui::Sense::hover());
+fn sparkline(ui: &mut Ui, pts: &[[f64; 2]], max: f64, w: f32, h: f32) {
+    let (rect, _) = ui.allocate_exact_size(egui::vec2(w, h), egui::Sense::hover());
     let p = ui.painter();
     p.line_segment([rect.left_bottom(), rect.right_bottom()], egui::Stroke::new(1.0, theme::p().line));
     if pts.len() < 2 {

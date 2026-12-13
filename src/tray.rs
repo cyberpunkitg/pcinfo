@@ -173,6 +173,11 @@ pub fn replace_older_instance() -> bool {
     closed
 }
 
+/// The window is in the tray or minimised, so drawing it would be for nobody.
+pub fn main_hidden() -> bool {
+    main_window().is_some_and(|w| unsafe { !IsWindowVisible(w).as_bool() || IsIconic(w).as_bool() })
+}
+
 pub fn hide_main() {
     if let Some(w) = main_window() {
         unsafe {

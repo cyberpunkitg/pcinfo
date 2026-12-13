@@ -13,6 +13,7 @@ mod bench;
 mod tuning;
 pub mod theme;
 mod dashboard;
+mod home;
 mod updates;
 
 use crate::collect::{Loader, board, cpu, display as display_info, gpu, overview, pcie, stability, storage};
@@ -22,6 +23,7 @@ use egui::{RichText, Ui};
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 enum Tab {
+    Home,
     Overview,
     Sensors,
     Cpu,
@@ -45,7 +47,7 @@ enum Tab {
 
 /// The side menu: groups of tabs.
 const NAV: [(&str, &[Tab]); 4] = [
-    ("MONITOR", &[Tab::Overview, Tab::Sensors, Tab::Processes]),
+    ("MONITOR", &[Tab::Home, Tab::Overview, Tab::Sensors, Tab::Processes]),
     ("HARDWARE", &[Tab::Cpu, Tab::Gpu, Tab::Memory, Tab::Board, Tab::Storage, Tab::Display, Tab::Pcie, Tab::Usb]),
     ("TUNE & TEST", &[Tab::Tuning, Tab::Stress, Tab::Bench]),
     ("SYSTEM", &[Tab::Os, Tab::NetAudio, Tab::Crash, Tab::Updates]),
@@ -54,7 +56,8 @@ const NAV: [(&str, &[Tab]); 4] = [
 fn tab_icon(t: Tab) -> &'static str {
     use theme::icon;
     match t {
-        Tab::Overview => icon::HOUSE,
+        Tab::Home => icon::HOUSE,
+        Tab::Overview => icon::CLIPBOARD_TEXT,
         Tab::Sensors => icon::PULSE,
         Tab::Cpu => icon::CPU,
         Tab::Gpu => icon::GRAPHICS_CARD,
@@ -125,7 +128,8 @@ fn nav_item(ui: &mut Ui, icon: &str, label: &str, selected: bool, collapsed: boo
     if collapsed { resp.on_hover_text(label) } else { resp }
 }
 
-const TABS: [(Tab, &str); 18] = [
+const TABS: [(Tab, &str); 19] = [
+    (Tab::Home, "Home"),
     (Tab::Overview, "Overview"),
     (Tab::Sensors, "Sensors"),
     (Tab::Cpu, "CPU"),
@@ -150,7 +154,7 @@ const TABS: [(Tab, &str); 18] = [
 /// or one of its words: `--tab pcie`, `--tab motherboard`, `--tab tuning`).
 fn start_tab() -> Tab {
     let args: Vec<String> = std::env::args().collect();
-    let Some(want) = args.iter().position(|a| a == "--tab").and_then(|i| args.get(i + 1)) else { return Tab::Overview };
+    let Some(want) = args.iter().position(|a| a == "--tab").and_then(|i| args.get(i + 1)) else { return Tab::Home };
     let want = want.to_lowercase();
     if want == "settings" {
         return Tab::Settings;
@@ -160,7 +164,7 @@ fn start_tab() -> Tab {
             let n = name.to_lowercase();
             n == want || n.split_whitespace().any(|w| w == want)
         })
-        .map_or(Tab::Overview, |(t, _)| *t)
+        .map_or(Tab::Home, |(t, _)| *t)
 }
 
 /// The update check and install, run on a thread.
@@ -204,6 +208,7 @@ pub struct App {
     loaders: Vec<(Tab, Loader)>,
     sensors: crate::sensors::Shared,
     sensors_ui: sensors::SensorsUi,
+    home: home::HomeUi,
     topo: cpu::Topology,
     search: String,
     admin: bool,
@@ -267,6 +272,7 @@ impl App {
                 move || ctx.request_repaint()
             }),
             sensors_ui: sensors::SensorsUi::new(),
+            home: home::HomeUi::default(),
             topo: cpu::topology(),
             search: String::new(),
             admin: win::is_admin(),
@@ -902,7 +908,6 @@ impl App {
                 };
                 smooth::vertical(ui, &id, false, |ui| {
                     if tab == Tab::Overview && self.focus.is_none() {
-                        self.dashboard(ui, &sections);
                         self.checkup(ui);
                         self.gaming_setup(ui);
                     }
@@ -937,9 +942,9 @@ impl App {
         }
     }
 
-    /// Every warning and problem the information tabs found, in one list on the Overview,
-    /// problems first; each links to its tab.
-    fn checkup(&mut self, ui: &mut Ui) {
+    /// Every warning and problem the information tabs found, problems first, and how many
+    /// tabs are still loading.
+    fn checkup_items(&self) -> (Vec<(Tab, &'static str, String, crate::model::Row)>, usize) {
         fn walk<'a>(s: &'a Section, path: &mut Vec<&'a str>, out: &mut Vec<(String, &'a crate::model::Row)>) {
             path.push(&s.title);
             for r in s.rows.iter().filter(|r| matches!(r.level, crate::model::Level::Warn | crate::model::Level::Bad)) {
@@ -950,7 +955,7 @@ impl App {
             }
             path.pop();
         }
-        let mut items: Vec<(Tab, &str, String, crate::model::Row)> = Vec::new();
+        let mut items: Vec<(Tab, &'static str, String, crate::model::Row)> = Vec::new();
         let mut loading = 0;
         for (tab, name) in TABS {
             let Some(loader) = self.loader(tab) else { continue };
@@ -975,6 +980,12 @@ impl App {
             items.push((Tab::Updates, "Updates", "Driver and BIOS updates".into(), row));
         }
         items.sort_by_key(|i| i.3.level != crate::model::Level::Bad);
+        (items, loading)
+    }
+
+    /// The checkup list on the Overview; each line links to its tab.
+    fn checkup(&mut self, ui: &mut Ui) {
+        let (items, loading) = self.checkup_items();
         let bad = items.iter().filter(|i| i.3.level == crate::model::Level::Bad).count();
         let title = match (items.len(), loading) {
             (0, 0) => "Checkup: nothing to fix found".to_string(),
@@ -1018,19 +1029,37 @@ impl App {
         }
     }
 
-    /// Live cards for CPU, GPUs, RAM and drives.
-    fn dashboard(&mut self, ui: &mut Ui, overview: &[Section]) {
-        let row = |t: &str, k: &str| overview.iter().find(|s| s.title == t).and_then(|s| s.rows.iter().find(|r| r.key == k)).map(|r| r.value.clone());
+    /// The start page: the board in the middle, the live cards beside it.
+    fn home_tab(&mut self, ui: &mut Ui) {
+        let overview = self.loader(Tab::Overview).and_then(|l| l.get()).map(|(s, _)| s);
+        let row = |t: &str, k: &str| overview.as_ref()?.iter().find(|s| s.title == t)?.rows.iter().find(|r| r.key == k).map(|r| r.value.clone());
         let names = dashboard::Names {
             cpu: row("CPU", "Name").unwrap_or_default().replace(" Processor", "").replace(" 8-Core", "").replace(" 6-Core", "").replace(" 12-Core", "").replace(" 16-Core", ""),
             ram: row("Memory", "Installed").unwrap_or_default(),
             ram_speed: row("Memory", "Speed"),
         };
+        let (items, loading) = self.checkup_items();
+        let bad = items.iter().filter(|i| i.3.level == crate::model::Level::Bad).count();
+        let checkup = home::Checkup { bad, warn: items.len() - bad, loading: loading > 0 };
         let (snap, now) = {
             let st = self.sensors.lock().unwrap();
             (st.snapshot.clone(), st.last_sample)
         };
-        dashboard::show(ui, &snap, now, &names);
+        match self.home.show(ui, &snap, now, &names, checkup) {
+            Some(home::Go::Overview) => self.open(Tab::Overview),
+            Some(home::Go::Part(p)) => self.open(match p {
+                dashboard::Part::Cpu => Tab::Cpu,
+                dashboard::Part::Gpu => Tab::Gpu,
+                dashboard::Part::Memory => Tab::Memory,
+                dashboard::Part::Storage => Tab::Storage,
+            }),
+            None => {}
+        }
+    }
+
+    fn open(&mut self, tab: Tab) {
+        self.tab = tab;
+        self.focus = None;
     }
 
     /// Windows settings that matter for games, with a button to the page where each is set,
@@ -1306,9 +1335,12 @@ impl App {
                     }
                 }
                 Tab::Settings => self.settings_page(ui),
+                // Hidden in the tray: nobody sees it, so nothing is laid out or painted.
+                Tab::Home if crate::tray::main_hidden() => {}
                 Tab::Updates => updates::show(ui),
                 _ if searching => self.search_all(ui),
                 Tab::Tuning => self.tuning_ui.show(ui, &self.sensors),
+                Tab::Home => self.home_tab(ui),
                 t => self.info_tab(ui, t),
             }
         });
