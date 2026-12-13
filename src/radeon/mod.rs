@@ -100,6 +100,12 @@ pub fn status() -> Status {
     with(|s| s.clone())
 }
 
+/// What the UI sees, for its tests; the thread does not run there.
+#[cfg(test)]
+pub fn pretend(st: Status) {
+    with(|s| *s = st);
+}
+
 fn send(c: Cmd) {
     if let Some(s) = SEND.get() {
         with(|s| s.busy = true);
@@ -133,7 +139,8 @@ pub fn save_game(g: Game) -> Result<(), String> {
         list.push(g);
         list.sort_by(|a, b| a.exe.cmp(&b.exe));
     }
-    let r = write_json(GAMES, &*list);
+    // Tests click around in the Games tab and must not touch the real file.
+    let r = if cfg!(test) { Ok(()) } else { write_json(GAMES, &*list) };
     drop(l);
     send(Cmd::GamesChanged);
     r
@@ -306,7 +313,8 @@ impl Worker {
     }
 
     fn read(&mut self) {
-        let list = self.gpu().map(|g| g.read());
+        let before = with(|s| s.settings.clone()).unwrap_or_default();
+        let list = self.gpu().map(|g| engine::read_all(g, &before));
         with(|s| s.settings = list.or(s.settings.take()));
     }
 
@@ -339,14 +347,25 @@ impl Worker {
         self.read();
     }
 
-    /// The settings of the running game were edited: put the old ones back, the next tick
-    /// switches the new ones on.
+    /// The settings of the running game were edited: only the difference goes to the driver.
+    /// Without a profile any more, the old settings come back.
     fn games_changed(&mut self) {
         let Some(a) = with(|s| s.active.clone()) else { return };
-        let same = games().iter().any(|g| g.exe == a.exe && g.has_profile() && g.set == a.profile);
-        if !same {
-            self.end();
+        let Some(g) = games().into_iter().find(|g| g.exe == a.exe && g.has_profile()) else { return self.end() };
+        if g.set == a.profile {
+            return;
         }
+        let Some(gpu) = self.gpu() else { return };
+        let (mut next, write) = a.plan_change(&engine::values(&gpu.read()), &g.set);
+        // As in `begin`: nothing is written that could not be put back after a crash.
+        if let Err(e) = write_json(ACTIVE, &next) {
+            with(|s| s.problems = vec![format!("The game's settings were not changed: {e}")]);
+            return;
+        }
+        let problems = next.change(gpu, &write, a.profile.keys().any(|k| !g.set.contains_key(k)));
+        let _ = write_json(ACTIVE, &next);
+        with(|s| (s.active, s.problems) = (Some(next), problems));
+        self.read();
     }
 
     /// Takes the active game's settings back.

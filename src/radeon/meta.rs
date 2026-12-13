@@ -167,7 +167,7 @@ pub const ALL: &[Meta] = &[
         "fps_limit",
         Group::Frames,
         "Frame rate target (FPS limit)",
-        "Caps FPS in full-screen games, for less heat and noise.",
+        "Caps FPS, for less heat and noise. AMD's limit works only in exclusive full-screen mode: games in a borderless window ignore it.",
         "",
         &[],
         true,

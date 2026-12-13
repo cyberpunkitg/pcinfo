@@ -220,9 +220,12 @@ impl GamesUi {
             });
             ui.add_space(6.0);
             ui.allocate_ui_with_layout(vec2(ui.available_width(), h), egui::Layout::top_down(egui::Align::Min), |ui| {
+                // Below the page: coming and going above it, they would move everything.
+                if st.confirm.is_some() || st.active.is_some() || !st.problems.is_empty() || self.error.is_some() {
+                    egui::Panel::bottom("games-messages").resizable(false).frame(egui::Frame::new().inner_margin(egui::Margin { top: 8, right: 14, ..Default::default() })).show(ui, |ui| self.messages(ui, &st));
+                }
                 let id = format!("games-page-{}", self.open.as_deref().unwrap_or_default());
                 super::smooth::vertical(ui, &id, false, |ui| {
-                    self.messages(ui, &st);
                     match self.open.clone().and_then(|k| self.list.iter().find(|e| e.key() == k).cloned()) {
                         Some(e) => self.game(ui, &e, &st),
                         None => self.global(ui, &st),
@@ -376,6 +379,12 @@ impl GamesUi {
                         ui.add_space((290.0 - used).max(4.0));
                         row(ui, self, s, value(s));
                     });
+                    if s.id == "fps_limit" && value(s) != 0 {
+                        ui.horizontal(|ui| {
+                            ui.add_space(22.0);
+                            ui.label(RichText::new("Ignored by games in a borderless window. There, use the game's own limit, or Radeon Chill with the same minimum and maximum.").small().weak());
+                        });
+                    }
                 }
             });
             ui.add_space(8.0);
@@ -766,6 +775,95 @@ mod tests {
         let c = change(&[s(600.0, 90.0, 40.0, Some(60.0)), s(60.0, 999.0, 999.0, None), s(600.0, 110.0, 60.0, None), s(900.0, 110.0, 40.0, Some(63.0))]).unwrap();
         assert!((c.fps - 10.0).abs() < 0.01 && (c.low1 + 20.0).abs() < 0.01, "{c:?}");
         assert_eq!((c.gpu_temp, c.with), (Some(3.0), 2));
+    }
+
+    /// The page must stay where it is while its settings are used, whatever the driver answers
+    /// meanwhile.
+    #[test]
+    fn settings_do_not_scroll_the_page() {
+        use egui::{Event, Modifiers, MouseWheelUnit, PointerButton};
+        let list: Vec<Setting> = meta::ALL
+            .iter()
+            .map(|m| {
+                let kind = if !m.options.is_empty() { Kind::Choice(m.options.iter().map(|o| o.0).collect()) } else if !m.unit.is_empty() { Kind::Number { min: 0, max: 100, step: 1 } } else { Kind::Toggle };
+                Setting { dev: String::new(), dev_name: String::new(), id: m.id.into(), kind, value: 1 }
+            })
+            .collect();
+        let st = Status { gpu: "Card".into(), settings: Some(list.clone()), ..Default::default() };
+        let key = list.iter().find(|s| s.id == "fps_limit.fps").map(engine::key).unwrap();
+        let entry = Entry { exe: "a.exe".into(), title: "A".into(), saved: Game { exe: "a.exe".into(), enabled: true, set: [(key.clone(), 50)].into(), ..Default::default() }, ..Default::default() };
+        let active = engine::Active { exe: "a.exe".into(), title: "A".into(), before: Default::default(), after: Default::default(), profile: [(key, 50)].into() };
+        for own in [false, true] {
+            radeon::pretend(st.clone());
+            let ctx = egui::Context::default();
+            let mut tab = GamesUi { asked: true, list: vec![entry.clone()], open: own.then(|| "a.exe".to_string()), ..Default::default() };
+            let mut time = 0.0;
+            let mut frame = |events: Vec<Event>| {
+                time += 0.02;
+                let input = egui::RawInput { screen_rect: Some(egui::Rect::from_min_size(egui::Pos2::ZERO, vec2(1200.0, 700.0))), time: Some(time), events, ..Default::default() };
+                let mut full = ctx.run_ui(input, |ui| tab.show(ui, ""));
+                full.textures_delta.clear();
+                fn find(s: &egui::Shape) -> Option<egui::Rect> {
+                    match s {
+                        egui::Shape::Text(t) if t.galley.text() == "FPS limit" => Some(t.visual_bounding_rect()),
+                        egui::Shape::Vec(v) => v.iter().find_map(find),
+                        _ => None,
+                    }
+                }
+                full.shapes.iter().find_map(|s| find(&s.shape))
+            };
+            frame(vec![Event::PointerMoved(pos2(800.0, 300.0))]);
+            frame(vec![]);
+            for _ in 0..if own { 10 } else { 4 } {
+                frame(vec![Event::MouseWheel { unit: MouseWheelUnit::Line, delta: vec2(0.0, -1.0), modifiers: Modifiers::NONE, phase: egui::TouchPhase::Move, source: egui::MouseWheelSource::Unknown }]);
+            }
+            for _ in 0..60 {
+                frame(vec![]);
+            }
+            let start = frame(vec![]).unwrap_or_else(|| panic!("not on the page, own {own}"));
+            let mut wrong = Vec::new();
+            let mut check = |frame: &mut dyn FnMut(Vec<Event>) -> Option<egui::Rect>, events: Vec<Event>, what: &str| {
+                for e in [events, vec![], vec![]] {
+                    let now = frame(e).map(|r| r.top());
+                    if now.is_none_or(|y| (y - start.top()).abs() > 2.0) {
+                        wrong.push(format!("{what}: {now:?} instead of {}", start.top()));
+                    }
+                }
+            };
+            let button = |pos, pressed| Event::PointerButton { pos, button: PointerButton::Primary, pressed, modifiers: Modifiers::NONE };
+            let spot = pos2(start.left() + if own { 400.0 } else { 370.0 }, start.center().y);
+            check(&mut frame, vec![Event::PointerMoved(spot)], "over the slider");
+            check(&mut frame, vec![button(spot, true)], "pressed");
+            for i in 1..5 {
+                check(&mut frame, vec![Event::PointerMoved(spot + vec2(i as f32 * 8.0, 0.0))], "dragged");
+            }
+            check(&mut frame, vec![button(spot + vec2(32.0, 0.0), false)], "let go");
+            // The choice above the slider: open, pick.
+            let choice = pos2(spot.x, start.center().y - 60.0);
+            check(&mut frame, vec![Event::PointerMoved(choice)], "over the choice");
+            check(&mut frame, vec![button(choice, true)], "choice pressed");
+            check(&mut frame, vec![button(choice, false)], "choice open");
+            let item = choice + vec2(0.0, 30.0);
+            check(&mut frame, vec![Event::PointerMoved(item)], "over an item");
+            check(&mut frame, vec![button(item, true), button(item, false)], "item picked");
+            // A game runs, its settings are taken back and set again.
+            for a in [Some(active.clone()), None, Some(active.clone())] {
+                let what = format!("game active: {}", a.is_some());
+                radeon::pretend(Status { active: a, ..st.clone() });
+                check(&mut frame, vec![], &what);
+            }
+            radeon::pretend(st.clone());
+            frame(vec![]);
+            // The driver leaves everything out for a moment.
+            radeon::pretend(Status { settings: Some(Vec::new()), ..st.clone() });
+            for _ in 0..5 {
+                frame(vec![]);
+            }
+            radeon::pretend(st.clone());
+            frame(vec![]);
+            check(&mut frame, vec![], "after an empty answer");
+            assert!(wrong.is_empty(), "own {own}:\n{}", wrong.join("\n"));
+        }
     }
 
     #[test]

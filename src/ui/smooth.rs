@@ -19,11 +19,16 @@ struct State {
     max: f32,
     rect: Rect,
     last: f64,
+    /// Where the page was before its content shrank, and until when it goes back there.
+    back: Option<(f32, f64)>,
 }
+
+/// Content that is being read again may be gone for a moment.
+const BACK_SECS: f64 = 1.5;
 
 impl Default for State {
     fn default() -> Self {
-        State { current: 0.0, target: 0.0, max: 0.0, rect: Rect::NOTHING, last: 0.0 }
+        State { current: 0.0, target: 0.0, max: 0.0, rect: Rect::NOTHING, last: 0.0, back: None }
     }
 }
 
@@ -50,6 +55,7 @@ pub fn vertical<R>(ui: &mut Ui, id: &str, shrink: bool, add: impl FnOnce(&mut Ui
     });
     if hover && delta != 0.0 {
         st.target = (st.target - delta).clamp(0.0, st.max);
+        st.back = None;
     }
     // Real time since this area last drew, capped so the first frame after idling does not jump.
     let dt = ((now - st.last) as f32).clamp(0.0, 1.0 / 90.0);
@@ -71,13 +77,25 @@ pub fn vertical<R>(ui: &mut Ui, id: &str, shrink: bool, add: impl FnOnce(&mut Ui
             add(ui)
         });
     let offset = out.state.clamped_offset().y;
+    let max = (out.content_size.y - out.inner_rect.height()).max(0.0);
+    if max < st.current - 1.0 && st.back.is_none() {
+        st.back = Some((st.current, now + BACK_SECS));
+    }
     // Scroll bar dragged, content shrank, or a scroll_to: follow it.
     if (offset - st.current).abs() > 1.0 {
         st.current = offset;
         st.target = offset;
     }
-    st.max = (out.content_size.y - out.inner_rect.height()).max(0.0);
+    st.max = max;
     st.target = st.target.min(st.max);
+    if let Some((y, until)) = st.back {
+        if now > until {
+            st.back = None;
+        } else if y <= max {
+            (st.current, st.target, st.back) = (y, y, None);
+            ui.ctx().request_repaint();
+        }
+    }
     st.rect = out.inner_rect;
     ui.data_mut(|d| d.insert_temp(key, st));
     out.inner

@@ -79,6 +79,20 @@ pub fn apply(d: &dyn Driver, want: &Values) -> Vec<String> {
         .collect()
 }
 
+/// Reads the settings after a change. The driver may leave some or all of them out for a
+/// moment; those that were there `before` get a second to come back.
+pub fn read_all(d: &dyn Driver, before: &[Setting]) -> Vec<Setting> {
+    let mut now = d.read();
+    for _ in 0..4 {
+        if before.iter().all(|b| now.iter().any(|s| s.dev == b.dev && s.id == b.id)) {
+            break;
+        }
+        d.settle();
+        now = d.read();
+    }
+    now
+}
+
 /// A game's settings in force, with what is needed to take them back. Kept in a file, so
 /// they are also taken back after a crash.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
@@ -99,6 +113,31 @@ impl Active {
         let mut after = before.clone();
         after.extend(profile.iter().filter(|(k, _)| before.contains_key(*k)).map(|(k, v)| (k.clone(), *v)));
         Active { exe: exe.into(), title: title.into(), before, after, profile: profile.clone() }
+    }
+
+    /// The profile was edited while the game runs. First step, to be saved before anything is
+    /// written: the new state as planned, and the values to write.
+    pub fn plan_change(&self, now: &Values, profile: &Values) -> (Active, Values) {
+        let mut next = Active { profile: profile.clone(), ..self.clone() };
+        // What left the profile goes back, unless it was changed by hand meanwhile.
+        let mut write: Values = self.profile.keys().filter(|k| !profile.contains_key(*k) && now.get(*k) == self.after.get(*k)).filter_map(|k| Some((k.clone(), *self.before.get(k)?))).collect();
+        write.extend(profile.iter().filter(|(k, v)| self.before.contains_key(*k) && self.profile.get(*k) != Some(v)).map(|(k, v)| (k.clone(), *v)));
+        next.after.extend(write.clone());
+        (next, write)
+    }
+
+    /// Second step: writes only what differs. A feature that something in the old profile had
+    /// switched off comes back if the new profile allows it.
+    pub fn change(&mut self, d: &dyn Driver, write: &Values, removed: bool) -> Vec<String> {
+        let mut problems = apply(d, write);
+        let now = values(&d.read());
+        let side: Values = self.before.iter().filter(|(k, v)| !self.profile.contains_key(*k) && self.after.get(*k).is_some_and(|a| a != *v) && now.get(*k) == self.after.get(*k)).map(|(k, v)| (k.clone(), *v)).collect();
+        if removed && !side.is_empty() {
+            apply(d, &side);
+            problems = apply(d, &self.profile);
+        }
+        self.after = values(&d.read());
+        problems
     }
 
     /// Puts back what the game's profile changed. Anything changed by hand meanwhile (in
@@ -172,6 +211,51 @@ mod tests {
         // Boost, which Chill switched off, is back too.
         assert_eq!((d.get("chill"), d.get("boost"), d.get("vsync")), (0, 1, 1));
         assert_eq!(start.iter().find(|s| s.id == "chill").unwrap().value, 0);
+    }
+
+    /// Edits the profile of the running game.
+    fn edit(d: &Fake, a: &Active, profile: &Values) -> (Active, Values) {
+        let (mut next, write) = a.plan_change(&values(&d.read()), profile);
+        let removed = a.profile.keys().any(|k| !profile.contains_key(k));
+        assert_eq!(next.change(d, &write, removed), Vec::<String>::new());
+        (next, write)
+    }
+
+    #[test]
+    fn editing_while_the_game_runs() {
+        let d = Fake::new();
+        let (a, _) = play(&d, &v(&[("chill", 1), ("vsync", 0)]));
+        // Only the edited setting is written.
+        let (a, write) = edit(&d, &a, &v(&[("chill", 1), ("vsync", 2)]));
+        assert_eq!(write, v(&[("vsync", 2)]));
+        assert_eq!((d.get("chill"), d.get("boost"), d.get("vsync")), (1, 0, 2));
+        // A setting that left the profile goes back; Chill still keeps Boost off.
+        let (a, _) = edit(&d, &a, &v(&[("chill", 1)]));
+        assert_eq!((d.get("chill"), d.get("boost"), d.get("vsync")), (1, 0, 1));
+        // Without Chill, Boost is back.
+        let (a, _) = edit(&d, &a, &v(&[("vsync", 3)]));
+        assert_eq!((d.get("chill"), d.get("boost"), d.get("vsync")), (0, 1, 3));
+        a.restore(&d);
+        assert_eq!((d.get("chill"), d.get("boost"), d.get("vsync")), (0, 1, 1));
+    }
+
+    #[test]
+    fn settings_left_out_for_a_moment() {
+        struct Shy(Fake, RefCell<u32>);
+        impl Driver for Shy {
+            fn read(&self) -> Vec<Setting> {
+                let mut n = self.1.borrow_mut();
+                *n = n.saturating_sub(1);
+                if *n > 0 { Vec::new() } else { self.0.read() }
+            }
+            fn write(&self, dev: &str, id: &str, value: i32) -> Result<(), String> {
+                self.0.write(dev, id, value)
+            }
+        }
+        let all = Fake::new().read();
+        assert_eq!(read_all(&Shy(Fake::new(), RefCell::new(3)), &all).len(), all.len());
+        // Gone for good (another monitor): accepted in the end.
+        assert!(read_all(&Shy(Fake::new(), RefCell::new(99)), &all).is_empty());
     }
 
     #[test]
