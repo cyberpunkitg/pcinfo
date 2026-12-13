@@ -1,0 +1,59 @@
+{
+  "product": "ROG STRIX X870E-H GAMING WIFI7",
+  "aspect": 0.8,
+  "cpu_socket": {"name": "AM5", "x": 0.34, "y": 0.13, "w": 0.25, "h": 0.2, "spec": "Socket AM5 (LGA 1718)"},
+  "dimm_slots": [
+    {"name": "DIMM_A1", "x": 0.655, "y": 0.05, "w": 0.038, "h": 0.37, "spec": "DDR5 DIMM, dual channel", "upstream": "cpu"},
+    {"name": "DIMM_A2", "x": 0.71, "y": 0.05, "w": 0.038, "h": 0.37, "spec": "DDR5 DIMM, dual channel", "upstream": "cpu"},
+    {"name": "DIMM_B1", "x": 0.765, "y": 0.05, "w": 0.038, "h": 0.37, "spec": "DDR5 DIMM, dual channel", "upstream": "cpu"},
+    {"name": "DIMM_B2", "x": 0.82, "y": 0.05, "w": 0.038, "h": 0.37, "spec": "DDR5 DIMM, dual channel", "upstream": "cpu"}
+  ],
+  "pcie_slots": [
+    {"name": "PCIEX16(G5)", "x": 0.07, "y": 0.47, "w": 0.62, "h": 0.045, "spec": "PCIe 5.0 x16 slot", "upstream": "cpu"},
+    {"name": "PCIEX16(G4)", "x": 0.07, "y": 0.79, "w": 0.62, "h": 0.045, "spec": "PCIe 4.0 x4 (x16 slot)", "upstream": "chipset"}
+  ],
+  "m2_slots": [
+    {"name": "M.2_1", "x": 0.24, "y": 0.395, "w": 0.36, "h": 0.045, "spec": "PCIe 5.0 x4, Key M, 2242 / 2260 / 2280", "upstream": "cpu"},
+    {"name": "M.2_2", "x": 0.24, "y": 0.55, "w": 0.36, "h": 0.045, "spec": "PCIe 5.0 x4, Key M, 2280 / 22110", "shares_lanes_with": "PCIEX16(G5)", "upstream": "cpu"},
+    {"name": "M.2_3", "x": 0.24, "y": 0.63, "w": 0.36, "h": 0.045, "spec": "PCIe 4.0 x4, Key M, 2280", "upstream": "chipset"},
+    {"name": "M.2_4", "x": 0.24, "y": 0.71, "w": 0.36, "h": 0.045, "spec": "PCIe 4.0 x4, Key M, 2280", "upstream": "chipset"}
+  ],
+  "sata_ports": [
+    {"name": "SATA6G_1", "x": 0.865, "y": 0.75, "w": 0.12, "h": 0.034, "spec": "SATA 6 Gbit/s", "upstream": "chipset"},
+    {"name": "SATA6G_2", "x": 0.865, "y": 0.793, "w": 0.12, "h": 0.034, "spec": "SATA 6 Gbit/s", "upstream": "chipset"},
+    {"name": "SATA6G_3", "x": 0.865, "y": 0.836, "w": 0.12, "h": 0.034, "spec": "SATA 6 Gbit/s", "upstream": "chipset"},
+    {"name": "SATA6G_4", "x": 0.865, "y": 0.879, "w": 0.12, "h": 0.034, "spec": "SATA 6 Gbit/s", "upstream": "chipset"}
+  ],
+  "chipset": {"name": "Chipset", "x": 0.72, "y": 0.58, "w": 0.17, "h": 0.13},
+  "rear_io": [
+    {"name": "BIOS_FLBK", "x": 0, "y": 0.03, "w": 0.17, "h": 0.026, "spec": "BIOS FlashBack button"},
+    {"name": "CLR_CMOS", "x": 0, "y": 0.061, "w": 0.17, "h": 0.026, "spec": "Clear CMOS button"},
+    {"name": "HDMI", "x": 0, "y": 0.092, "w": 0.17, "h": 0.026, "spec": "HDMI output of the processor's graphics"},
+    {"name": "U40G_EC1", "x": 0, "y": 0.123, "w": 0.17, "h": 0.026, "spec": "USB4 Type-C, 40 Gbit/s, video output"},
+    {"name": "U40G_EC2", "x": 0, "y": 0.154, "w": 0.17, "h": 0.026, "spec": "USB4 Type-C, 40 Gbit/s, video output"},
+    {"name": "U10G_34", "x": 0, "y": 0.185, "w": 0.17, "h": 0.026, "spec": "USB 10 Gbit/s"},
+    {"name": "U10G_9", "x": 0, "y": 0.216, "w": 0.17, "h": 0.026, "spec": "USB 10 Gbit/s"},
+    {"name": "U10G_C11", "x": 0, "y": 0.247, "w": 0.17, "h": 0.026, "spec": "USB Type-C 10 Gbit/s"},
+    {"name": "U5G_1819", "x": 0, "y": 0.278, "w": 0.17, "h": 0.026, "spec": "USB 5 Gbit/s"},
+    {"name": "U5G_20212223", "x": 0, "y": 0.309, "w": 0.17, "h": 0.026, "spec": "USB 5 Gbit/s"},
+    {"name": "USB_2425", "x": 0, "y": 0.34, "w": 0.17, "h": 0.026, "spec": "USB 2.0"},
+    {"name": "LAN", "x": 0, "y": 0.371, "w": 0.17, "h": 0.026, "spec": "Realtek 5 Gbit/s Ethernet", "upstream": "chipset"},
+    {"name": "WIFI", "x": 0, "y": 0.402, "w": 0.17, "h": 0.026, "spec": "Wi-Fi 7 antennas", "smbios": "M.2(WIFI)", "upstream": "chipset"},
+    {"name": "AUDIO", "x": 0, "y": 0.433, "w": 0.17, "h": 0.026, "spec": "Audio jacks"}
+  ],
+  "fan_headers": [
+    {"name": "CPU_FAN", "x": 0.37, "y": 0.012, "w": 0.1, "h": 0.027, "spec": "4-pin fan header"},
+    {"name": "CPU_OPT", "x": 0.475, "y": 0.012, "w": 0.1, "h": 0.027, "spec": "4-pin fan header"},
+    {"name": "AIO_PUMP", "x": 0.58, "y": 0.012, "w": 0.1, "h": 0.027, "spec": "4-pin fan header"},
+    {"name": "CHA_FAN1", "x": 0.07, "y": 0.925, "w": 0.1, "h": 0.027, "spec": "4-pin fan header"},
+    {"name": "CHA_FAN2", "x": 0.2, "y": 0.925, "w": 0.1, "h": 0.027, "spec": "4-pin fan header"},
+    {"name": "CHA_FAN3", "x": 0.31, "y": 0.925, "w": 0.1, "h": 0.027, "spec": "4-pin fan header"},
+    {"name": "CHA_FAN4", "x": 0.42, "y": 0.925, "w": 0.1, "h": 0.027, "spec": "4-pin fan header"},
+    {"name": "CHA_FAN5", "x": 0.885, "y": 0.5, "w": 0.1, "h": 0.027, "spec": "4-pin fan header"}
+  ],
+  "power_connectors": [
+    {"name": "EATX12V_1", "x": 0.185, "y": 0.012, "w": 0.085, "h": 0.04, "spec": "8-pin CPU power"},
+    {"name": "EATX12V_2", "x": 0.277, "y": 0.012, "w": 0.085, "h": 0.04, "spec": "8-pin CPU power"},
+    {"name": "ATX_PWR", "x": 0.885, "y": 0.2, "w": 0.11, "h": 0.05, "spec": "24-pin main power"}
+  ]
+}

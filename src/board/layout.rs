@@ -7,7 +7,7 @@ use super::{BoardLayout, Element, atx};
 use crate::collect::smbios::{Slot, Tables};
 use std::path::PathBuf;
 
-const BUILTIN: [&str; 0] = [];
+const BUILTIN: [&str; 1] = [include_str!("../../layouts/rog_strix_x870e_h_gaming_wifi7.json")];
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub enum Source {
@@ -75,7 +75,10 @@ fn file_name(product: &str) -> String {
 
 /// Saves the user's copy of a layout and says where.
 pub fn save(l: &BoardLayout) -> Result<PathBuf, String> {
-    let dir = user_dir().ok_or("LOCALAPPDATA is not set")?;
+    save_in(user_dir().ok_or("LOCALAPPDATA is not set")?, l)
+}
+
+fn save_in(dir: PathBuf, l: &BoardLayout) -> Result<PathBuf, String> {
     std::fs::create_dir_all(&dir).map_err(|e| e.to_string())?;
     let mut l = l.clone();
     for (_, e) in l.elements_mut() {
@@ -183,6 +186,24 @@ mod tests {
                 assert!(e.shares_lanes_with.as_ref().is_none_or(|n| l.find(n).is_some()), "{} shares with nothing", e.name);
             }
         }
+    }
+
+    #[test]
+    fn saved_layout_comes_back() {
+        let dir = std::env::temp_dir().join(format!("pcinfo-layout-test-{}", std::process::id()));
+        let mut l = builtin("ROG STRIX X870E-H GAMING WIFI7").unwrap();
+        l.m2_slots[0].x = 0.1234567;
+        l.fan_headers[0].bind = Some("fan:2".into());
+        let file = save_in(dir.clone(), &l).unwrap();
+        // A broken file beside it does not get in the way.
+        std::fs::write(dir.join("broken.json"), "{").unwrap();
+        let back = pick(read_dir(Some(dir.clone())), "ROG STRIX X870E-H GAMING WIFI7").unwrap();
+        std::fs::remove_dir_all(&dir).unwrap();
+        assert_eq!(file.file_name().unwrap(), "rog_strix_x870e_h_gaming_wifi7.json");
+        assert_eq!(back.m2_slots[0].x, 0.123);
+        assert_eq!(back.fan_headers[0].bind.as_deref(), Some("fan:2"));
+        assert_eq!(back.m2_slots[1].shares_lanes_with.as_deref(), Some("PCIEX16(G5)"));
+        assert_eq!(back.elements().count(), l.elements().count());
     }
 
     #[test]

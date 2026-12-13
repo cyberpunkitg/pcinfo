@@ -28,6 +28,8 @@ pub struct BoardView {
     /// The device under the mouse in the list or the table (found while drawing the last frame).
     pointed: Option<DeviceId>,
     edit: Option<Edit>,
+    /// The table was open in the last frame.
+    table_open: bool,
 }
 
 /// What a connector shows right now: its lamp and a reading.
@@ -208,11 +210,18 @@ fn paint(p: &egui::Painter, rect: Rect, group: Group, e: &Element, v: &Live, lit
             lamp(p, rect.left_center() + vec2(7.0, 0.0), 2.4, v.status);
             let (left, room) = (rect.left() + 13.0, rect.width() - 16.0);
             let second = if v.text.is_empty() { brief(&e.what) } else { &v.text };
-            if !second.is_empty() && used && rect.height() >= 22.0 {
-                line(p, pos2(left, rect.center().y - 5.5), Align2::LEFT_CENTER, &e.name, 9.0, weak, room);
-                line(p, pos2(left, rect.center().y + 5.0), Align2::LEFT_CENTER, second, 9.5, if v.text.is_empty() { fg } else { reading }, room);
+            let color = if v.text.is_empty() { fg } else { reading };
+            // The whole name matters more than its size: "CHA_F…" could be any of five.
+            let full = p.layout_no_wrap(e.name.clone(), FontId::proportional(9.5), fg).size().x;
+            let size = (9.5 * (room / full).min(1.0)).max(6.5);
+            if !second.is_empty() && used && rect.height() >= 26.0 {
+                line(p, pos2(left, rect.center().y - 5.5), Align2::LEFT_CENTER, &e.name, size.min(9.0), weak, room);
+                line(p, pos2(left, rect.center().y + 5.5), Align2::LEFT_CENTER, second, 9.5, color, room);
             } else {
-                line(p, pos2(left, rect.center().y), Align2::LEFT_CENTER, &e.name, 9.5, fg, room);
+                let n = line(p, pos2(left, rect.center().y), Align2::LEFT_CENTER, &e.name, size, fg, room);
+                if used && room - n > 30.0 {
+                    line(p, pos2(left + n + 5.0, rect.center().y), Align2::LEFT_CENTER, second, 9.0, color, room - n - 5.0);
+                }
             }
         }
     }
@@ -297,7 +306,7 @@ impl BoardView {
         let mut pointed = None;
         self.edit_bar(ui, board, t);
         let editing = self.edit.is_some();
-        let wide = ui.available_width() >= 420.0 + SIDE_MIN;
+        let wide = ui.available_width() >= 560.0 + SIDE_MIN;
         // The board takes the height that is there, minus the closed table.
         let room = vec2(if wide { ui.available_width() - SIDE_MIN - 12.0 } else { ui.available_width() }, (ui.available_height() - 44.0).max(460.0));
         let aspect = self.edit.as_ref().map_or(t.layout.aspect, |e| e.layout.aspect);
@@ -321,10 +330,18 @@ impl BoardView {
         ui.add_space(8.0);
         let l = self.edit.as_ref().map_or(&t.layout, |e| &e.layout);
         let mut clicked = None;
+        let mut table_open = false;
+        let was_open = self.table_open;
         theme::collapsing(ui, format!("All connectors ({})", l.elements().count()), "board-table", false, |ui| {
-            let r = table(ui, l, snap, &self.pointed, &mut pointed);
-            clicked = r;
+            let top = ui.cursor().min;
+            clicked = table(ui, l, snap, &self.pointed, &mut pointed);
+            table_open = true;
+            // It opens below the board, out of view.
+            if !was_open {
+                ui.scroll_to_rect(Rect::from_min_size(top - vec2(0.0, 40.0), vec2(10.0, 400.0)), Some(egui::Align::Max));
+            }
         });
+        self.table_open = table_open;
         if let Some((name, device)) = clicked {
             self.selected = Some(name);
             go = go.or(device);
@@ -624,6 +641,111 @@ fn table(ui: &mut Ui, l: &BoardLayout, snap: &[Sensor], was: &Option<DeviceId>, 
 mod tests {
     use super::*;
     use crate::sensors::Unit;
+    use egui::{Event, Modifiers, PointerButton};
+
+    /// A window with only the board in it, driven by made-up mouse events.
+    struct Desk {
+        ctx: egui::Context,
+        view: BoardView,
+        topo: Topology,
+        time: f64,
+    }
+
+    impl Desk {
+        fn new() -> Desk {
+            let mut l = BoardLayout { product: "Test".into(), aspect: 1.0, cpu_socket: Element::new("AM5", [0.4, 0.1, 0.2, 0.2]), chipset: Element::new("Chipset", [0.7, 0.7, 0.1, 0.1]), ..Default::default() };
+            let ssd = Element { status: Status::Used, device: Some(DeviceId::Drive(0)), what: "SSD".into(), ..Element::new("M.2_1", [0.1, 0.5, 0.3, 0.1]) };
+            l.m2_slots.push(ssd);
+            l.m2_slots.push(Element { status: Status::Empty, ..Element::new("M.2_2", [0.1, 0.7, 0.3, 0.1]) });
+            l.fan_headers.push(Element::new("CPU_FAN", [0.1, 0.1, 0.1, 0.05]));
+            Desk { ctx: egui::Context::default(), view: BoardView::default(), topo: Topology { layout: l, product: "Test".into(), ..Default::default() }, time: 0.0 }
+        }
+
+        fn frame(&mut self, events: Vec<Event>) -> Option<DeviceId> {
+            self.time += 0.05;
+            let input = egui::RawInput { screen_rect: Some(Rect::from_min_size(Pos2::ZERO, vec2(1000.0, 600.0))), time: Some(self.time), events, ..Default::default() };
+            let (view, topo) = (&mut self.view, &self.topo);
+            let snap = [Sensor::one("board.fan2", Unit::Rpm, 900.0)];
+            let mut out = None;
+            let mut full = self.ctx.run_ui(input, |ui| out = view.board(ui, vec2(500.0, 500.0), topo, &snap, None, &mut None));
+            full.textures_delta.clear();
+            out
+        }
+
+        fn click(&mut self, at: Pos2, button: PointerButton) -> Option<DeviceId> {
+            self.frame(vec![Event::PointerMoved(at)]);
+            let b = |pressed| Event::PointerButton { pos: at, button, pressed, modifiers: Modifiers::NONE };
+            self.frame(vec![b(true)]);
+            let hit = self.frame(vec![b(false)]);
+            self.frame(vec![]);
+            hit
+        }
+
+        fn drag(&mut self, from: Pos2, to: Pos2) {
+            self.frame(vec![Event::PointerMoved(from)]);
+            let b = |pos, pressed| Event::PointerButton { pos, button: PointerButton::Primary, pressed, modifiers: Modifiers::NONE };
+            self.frame(vec![b(from, true)]);
+            for i in 1..=5 {
+                self.frame(vec![Event::PointerMoved(from + (to - from) * (i as f32 / 5.0))]);
+            }
+            self.frame(vec![b(to, false)]);
+        }
+    }
+
+    #[test]
+    fn clicking_connectors() {
+        let mut d = Desk::new();
+        d.frame(vec![]);
+        assert_eq!(d.click(pos2(130.0, 280.0), PointerButton::Primary), Some(DeviceId::Drive(0)));
+        assert_eq!(d.view.selected.as_deref(), Some("M.2_1"));
+        // An empty slot leads nowhere, but is outlined.
+        assert_eq!(d.click(pos2(130.0, 380.0), PointerButton::Primary), None);
+        assert_eq!(d.view.selected.as_deref(), Some("M.2_2"));
+        assert_eq!(d.click(pos2(450.0, 250.0), PointerButton::Primary), None);
+        assert_eq!(d.view.selected, None);
+    }
+
+    #[test]
+    fn cards_point_at_the_right_parts() {
+        let v = |status, device| Live { status, device, text: String::new(), hot: false };
+        assert!(belongs(Part::Cpu, Group::Cpu, &v(Status::Used, Some(DeviceId::Cpu))));
+        assert!(belongs(Part::Gpu, Group::Pcie, &v(Status::Used, Some(DeviceId::Gpu("X".into())))));
+        assert!(belongs(Part::Storage, Group::M2, &v(Status::Used, Some(DeviceId::Drive(1)))));
+        assert!(belongs(Part::Storage, Group::Sata, &v(Status::Used, Some(DeviceId::Drive(2)))));
+        assert!(belongs(Part::Memory, Group::Dimm, &v(Status::Used, None)));
+        // Free sockets stay dark, and a Wi-Fi card in an M.2 slot is not storage.
+        assert!(!belongs(Part::Memory, Group::Dimm, &v(Status::Empty, None)));
+        assert!(!belongs(Part::Storage, Group::M2, &v(Status::Empty, None)));
+        assert!(!belongs(Part::Storage, Group::M2, &v(Status::Used, Some(DeviceId::Pci { name: "W".into(), bdf: "0C:00.0".into() }))));
+    }
+
+    #[test]
+    fn editing_by_mouse() {
+        let mut d = Desk::new();
+        d.frame(vec![]);
+        for spot in [pos2(450.0, 250.0), pos2(130.0, 280.0)] {
+            d.view.edit = None;
+            d.click(spot, PointerButton::Secondary);
+            // The menu's only item sits just below and right of the mouse.
+            d.click(spot + vec2(25.0, 22.0), PointerButton::Primary);
+            assert!(d.view.edit.is_some(), "no Edit layout from {spot:?}");
+        }
+        let at = |d: &Desk, i: usize| {
+            let e = &d.view.edit.as_ref().unwrap().layout.m2_slots[i];
+            (e.x, e.y)
+        };
+        let (x, y) = at(&d, 0);
+        d.drag(pos2(130.0, 280.0), pos2(180.0, 255.0));
+        let (x2, y2) = at(&d, 0);
+        assert!((x2 - x - 0.1).abs() < 0.02 && (y2 - y + 0.05).abs() < 0.02, "moved to {x2} {y2}");
+        // It cannot leave the board.
+        d.drag(pos2(180.0, 255.0), pos2(950.0, 590.0));
+        let (x3, y3) = at(&d, 0);
+        assert!(x3 <= 0.7001 && y3 <= 0.9001, "{x3} {y3}");
+        // Nothing but the dragged one moved, and the shown topology is untouched.
+        assert_eq!(at(&d, 1), (0.1, 0.7));
+        assert_eq!(d.topo.layout.m2_slots[0].x, 0.1);
+    }
 
     #[test]
     fn readings() {

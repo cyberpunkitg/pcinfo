@@ -25,10 +25,20 @@ Set `PCINFO_PROFILE` to a file path to log UI frame time and CPU use every 3 sec
 
 Building needs the MSVC Build Tools (the ADLX shim in `native/` is C++).
 
-Tabs: Overview, Sensors, CPU, GPU, Motherboard & BIOS, PCIe, Storage, Memory, Display (with DDC/CI monitor controls), GPU Tuning (AMD and NVIDIA, presets with crash protection), Stress tests, Benchmarks, Crash history, OS & Drivers, Network & Audio, Peripherals / USB (with a live connect/disconnect log), Processes (live list, details, end process). Plan, architecture and what each later feature
+Tabs: Home (Board View), Overview, Sensors, CPU, GPU, Motherboard & BIOS, PCIe, Storage, Memory, Display (with DDC/CI monitor controls), GPU Tuning (AMD and NVIDIA, presets with crash protection), Stress tests, Benchmarks, Crash history, OS & Drivers, Network & Audio, Peripherals / USB (with a live connect/disconnect log), Processes (live list, details, end process). Plan, architecture and what each later feature
 can and cannot do on this hardware: [ROADMAP.md](ROADMAP.md).
 
-**Checkup** (top of the Overview): every row any tab marked yellow or red, in one list, problems first, each
+**Home / Board View**: a map of the motherboard with every connector under its printed name: green when something is
+plugged in, grey when free, a ring when the hardware cannot tell. The CPU socket, the GPU slot and the SSDs show live
+temperatures; hovering shows the device, its link and whether the CPU or the chipset feeds it; a click opens the
+device in its tab. Beside it are the displays, the USB tree and "Unassigned devices" (anything with no known
+connector); below it a table of all connectors. Any board gets a map drawn from its SMBIOS tables; boards with a file
+in [`layouts/`](layouts) get their real layout. Right-click the map, "Edit layout", to drag connectors (Shift
+resizes) and to say what is on a fan header, SATA or rear port; the result is saved in
+`%LOCALAPPDATA%\pcinfo\layouts`. To add a board, put such a file in `layouts/` next to `pcinfo.exe`; its `product`
+must be part of the board's SMBIOS product name.
+
+**Checkup** (top of the Overview, with a short status on Home): every row any tab marked yellow or red, in one list, problems first, each
 linking to its tab.
 
 **More sensors**: DDR5 module temperatures from the SPD hubs (AMD chipsets, PawnIO, administrator; read-only SMBus
