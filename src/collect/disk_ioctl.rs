@@ -12,6 +12,8 @@ use windows::Win32::System::IO::DeviceIoControl;
 use windows::core::HSTRING;
 
 const IOCTL_STORAGE_QUERY_PROPERTY: u32 = 0x002D_1400;
+const IOCTL_STORAGE_GET_DEVICE_NUMBER: u32 = 0x002D_1080;
+const IOCTL_DISK_GET_DRIVE_GEOMETRY_EX: u32 = 0x0007_00A0;
 const PROP_TRIM: u32 = 8;
 const PROP_DEVICE_PROTOCOL_SPECIFIC: u32 = 50;
 const PROP_DEVICE_TEMPERATURE: u32 = 52;
@@ -33,7 +35,12 @@ impl Drop for Drive {
 impl Drive {
     /// Opens `\\.\PhysicalDriveN`. With `read`, asks for GENERIC_READ (needs admin).
     pub fn open(n: u32, read: bool) -> windows::core::Result<Drive> {
-        let path = HSTRING::from(format!(r"\\.\PhysicalDrive{n}"));
+        Self::open_path(&format!(r"\\.\PhysicalDrive{n}"), read)
+    }
+
+    /// Opens a drive by any device path (a disk interface path, for one).
+    pub fn open_path(path: &str, read: bool) -> windows::core::Result<Drive> {
+        let path = HSTRING::from(path);
         let h = unsafe {
             CreateFileW(
                 &path,
@@ -65,6 +72,25 @@ impl Drive {
         }
         out.truncate(ret as usize);
         Ok(out)
+    }
+
+    fn ask(&self, code: u32, out: &mut [u8]) -> Option<usize> {
+        let mut ret = 0u32;
+        unsafe { DeviceIoControl(self.0, code, None, 0, Some(out.as_mut_ptr().cast()), out.len() as u32, Some(&mut ret), None) }.ok()?;
+        Some(ret as usize)
+    }
+
+    /// The N of `\\.\PhysicalDriveN`.
+    pub fn number(&self) -> Option<u32> {
+        // STORAGE_DEVICE_NUMBER { DeviceType, DeviceNumber, PartitionNumber }
+        let mut b = [0u8; 12];
+        (self.ask(IOCTL_STORAGE_GET_DEVICE_NUMBER, &mut b)? >= 8).then(|| u32::from_le_bytes([b[4], b[5], b[6], b[7]]))
+    }
+
+    pub fn size(&self) -> Option<u64> {
+        // DISK_GEOMETRY_EX { DISK_GEOMETRY (24 bytes), DiskSize, ... }
+        let mut b = [0u8; 256];
+        (self.ask(IOCTL_DISK_GET_DRIVE_GEOMETRY_EX, &mut b)? >= 32).then(|| u64::from_le_bytes(b[24..32].try_into().unwrap()))
     }
 
     /// STORAGE_PROPERTY_QUERY { PropertyId, QueryType = PropertyStandardQuery, AdditionalParameters }.

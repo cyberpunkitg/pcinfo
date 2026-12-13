@@ -10,6 +10,7 @@ mod sensors;
 mod smooth;
 mod stress;
 mod bench;
+mod board_view;
 mod tuning;
 pub mod theme;
 mod dashboard;
@@ -17,6 +18,7 @@ mod home;
 mod updates;
 
 use crate::collect::{Loader, board, cpu, display as display_info, gpu, overview, pcie, stability, storage};
+use crate::board::DeviceId;
 use crate::model::Section;
 use crate::win;
 use egui::{RichText, Ui};
@@ -209,6 +211,13 @@ pub struct App {
     sensors: crate::sensors::Shared,
     sensors_ui: sensors::SensorsUi,
     home: home::HomeUi,
+    /// What is plugged in where, kept current by its own thread.
+    board: crate::board::watch::Board,
+    /// A device clicked on the board: its tab scrolls to it once its data is there.
+    focus_device: Option<DeviceId>,
+    /// The device being shown: when its outline appeared (None before the first frame) and
+    /// how many frames it has been scrolled to.
+    marked: Option<(DeviceId, f64, u8)>,
     topo: cpu::Topology,
     search: String,
     admin: bool,
@@ -273,6 +282,12 @@ impl App {
             }),
             sensors_ui: sensors::SensorsUi::new(),
             home: home::HomeUi::default(),
+            board: crate::board::watch::start({
+                let ctx = ctx.clone();
+                move || ctx.request_repaint()
+            }),
+            focus_device: None,
+            marked: None,
             topo: cpu::topology(),
             search: String::new(),
             admin: win::is_admin(),
@@ -347,6 +362,9 @@ impl App {
             {
                 let ctx = ui.ctx().clone();
                 l.start(move || ctx.request_repaint());
+            }
+            if self.tab == Tab::Home && ui.button(format!("{} Refresh", theme::icon::ARROW_CLOCKWISE)).clicked() {
+                self.board.refresh();
             }
             if ui.button(format!("{} Export report", theme::icon::EXPORT)).on_hover_text(r"Saves every tab and a sensor snapshot as an HTML page and a JSON file in Documents\PC Info reports.").clicked() {
                 self.export();
@@ -906,6 +924,7 @@ impl App {
                 } else {
                     sections
                 };
+                let mark = self.mark(ui, tab);
                 smooth::vertical(ui, &id, false, |ui| {
                     if tab == Tab::Overview && self.focus.is_none() {
                         self.checkup(ui);
@@ -913,7 +932,7 @@ impl App {
                     }
                     let (sensors, display_ui, admin) = (&self.sensors, &mut self.display_ui, self.admin);
                     let mut restart = false;
-                    sections::show_sections_ext(ui, &sections, &id, |ui, s| {
+                    sections::show_sections_ext(ui, &sections, &id, mark.as_ref(), |ui, s| {
                         if tab == Tab::Cpu && s.title == "Temperatures, voltages, power limits" {
                             restart |= live::cpu_sensors(ui, sensors, admin);
                         }
@@ -1045,7 +1064,7 @@ impl App {
             let st = self.sensors.lock().unwrap();
             (st.snapshot.clone(), st.last_sample)
         };
-        match self.home.show(ui, &snap, now, &names, checkup) {
+        match self.home.show(ui, &self.board, &snap, now, &names, checkup) {
             Some(home::Go::Overview) => self.open(Tab::Overview),
             Some(home::Go::Part(p)) => self.open(match p {
                 dashboard::Part::Cpu => Tab::Cpu,
@@ -1053,6 +1072,7 @@ impl App {
                 dashboard::Part::Memory => Tab::Memory,
                 dashboard::Part::Storage => Tab::Storage,
             }),
+            Some(home::Go::Device(d)) => self.open_device(d),
             None => {}
         }
     }
@@ -1060,6 +1080,38 @@ impl App {
     fn open(&mut self, tab: Tab) {
         self.tab = tab;
         self.focus = None;
+        self.focus_device = None;
+        self.marked = None;
+    }
+
+    /// Opens the tab that describes a device and points at it there.
+    fn open_device(&mut self, d: DeviceId) {
+        self.open(device_tab(&d));
+        if let DeviceId::Fan(n) = d {
+            self.sensors_ui.reveal(format!("board.fan{n}"));
+        } else {
+            self.focus_device = Some(d);
+        }
+    }
+
+    /// The outline for the device this tab was opened for, while it lasts.
+    fn mark(&mut self, ui: &Ui, tab: Tab) -> Option<sections::Mark> {
+        let now = ui.input(|i| i.time);
+        if let Some(d) = self.focus_device.take() {
+            self.marked = Some((d, now, 0));
+        }
+        let (d, since, frames) = self.marked.as_mut()?;
+        let strength = mark_strength(now - *since);
+        if device_tab(d) != tab || strength <= 0.0 {
+            self.marked = None;
+            return None;
+        }
+        // Grids settle their column widths in the first frames, so the place is found again.
+        let scroll = *frames < 4;
+        *frames = frames.saturating_add(1);
+        let m = sections::Mark { target: device_target(d), strength, scroll };
+        ui.ctx().request_repaint();
+        Some(m)
     }
 
     /// Windows settings that matter for games, with a button to the page where each is set,
@@ -1344,6 +1396,41 @@ impl App {
                 t => self.info_tab(ui, t),
             }
         });
+    }
+}
+
+/// The outline stays for two seconds, then fades.
+fn mark_strength(age: f64) -> f32 {
+    (1.0 - (age - 2.0) / 0.8).clamp(0.0, 1.0) as f32
+}
+
+/// The tab that describes a device.
+fn device_tab(d: &DeviceId) -> Tab {
+    match d {
+        DeviceId::Cpu => Tab::Cpu,
+        DeviceId::Chipset => Tab::Board,
+        DeviceId::Gpu(_) => Tab::Gpu,
+        DeviceId::Drive(_) => Tab::Storage,
+        DeviceId::Dimm(_) => Tab::Memory,
+        DeviceId::Usb { .. } => Tab::Usb,
+        DeviceId::Monitor(_) => Tab::Display,
+        DeviceId::Fan(_) => Tab::Sensors,
+        DeviceId::Pci { .. } => Tab::Pcie,
+    }
+}
+
+/// Where in its tab a device is.
+fn device_target(d: &DeviceId) -> sections::Target {
+    use sections::Target;
+    match d {
+        DeviceId::Cpu => Target::Section("Processor".into()),
+        DeviceId::Chipset => Target::Row { section: "Motherboard".into(), key: "Chipset".into() },
+        DeviceId::Gpu(n) | DeviceId::Monitor(n) => Target::Section(n.clone()),
+        DeviceId::Drive(n) => Target::Section(format!("Disk {n}:")),
+        DeviceId::Dimm(slot) => Target::Line { section: "Modules".into(), cells: vec![slot.clone()] },
+        DeviceId::Usb { controller, port, ids } => Target::Line { section: controller.clone(), cells: vec![port.clone(), ids.clone()] },
+        DeviceId::Fan(n) => Target::Section(format!("board.fan{n}")),
+        DeviceId::Pci { bdf, .. } => Target::Address(bdf.clone()),
     }
 }
 

@@ -38,6 +38,13 @@ pub struct Palette {
     hover: Color32,
 }
 
+impl Palette {
+    /// Behind a line under the mouse.
+    pub fn hover(&self) -> Color32 {
+        self.hover
+    }
+}
+
 pub const THEMES: [(&str, &str); 2] = [("red", "Red"), ("snow", "Snow")];
 
 const RED: Palette = Palette {
@@ -302,6 +309,12 @@ pub fn card<R>(ui: &mut egui::Ui, add: impl FnOnce(&mut egui::Ui) -> R) -> R {
             add(ui)
         })
         .inner
+}
+
+/// Opens a [`collapsing`] subsection that is about to be drawn in the same `ui`.
+pub fn open_section(ui: &mut egui::Ui, id: impl std::hash::Hash + std::fmt::Debug) {
+    let key = ui.make_persistent_id(id);
+    ui.data_mut(|d| d.insert_persisted(key, true));
 }
 
 /// A collapsible subsection: a full-width header bar with a caret and, when open, its body

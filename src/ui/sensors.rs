@@ -30,6 +30,8 @@ pub struct SensorsUi {
     vram_total: HashMap<String, u64>,
     /// `--page <device key prefix | custom | combined>`: the page to open first.
     start_page: Option<String>,
+    /// A sensor another tab pointed at: its id, when its outline appeared, frames scrolled.
+    marked: Option<(String, Option<f64>, u8)>,
     /// Where the CSV recording went or why it did not start.
     csv_note: Option<String>,
     /// The alert settings being edited while the Alerts window is open.
@@ -84,7 +86,28 @@ impl SensorsUi {
         let start_page = args.iter().position(|a| a == "--page").and_then(|i| args.get(i + 1)).map(|s| s.to_lowercase());
         let view = if start_page.as_deref().is_some_and(|p| p == "custom" || p == "combined") { View::Custom } else { View::Devices };
         let combined = start_page.as_deref() == Some("combined");
-        SensorsUi { selected, window_secs: 60.0, view, device: "cpu".into(), combined, cpu_name, vram_total, start_page, csv_note: None, alerts: None, latency_open: false, latency_error: None }
+        SensorsUi { selected, window_secs: 60.0, view, device: "cpu".into(), combined, cpu_name, vram_total, start_page, marked: None, csv_note: None, alerts: None, latency_open: false, latency_error: None }
+    }
+
+    /// Shows one sensor: ticked, charted, and outlined in the table.
+    pub fn reveal(&mut self, id: String) {
+        self.view = View::Custom;
+        self.selected.insert(id.clone());
+        self.marked = Some((id, None, 0));
+    }
+
+    /// The outline of the marked sensor, with its id.
+    fn mark(&mut self, ui: &Ui) -> Option<(String, super::sections::Mark)> {
+        let now = ui.input(|i| i.time);
+        let (id, since, frames) = self.marked.as_mut()?;
+        let strength = super::mark_strength(now - *since.get_or_insert(now));
+        if strength <= 0.0 {
+            self.marked = None;
+            return None;
+        }
+        let m = super::sections::Mark { target: super::sections::Target::Section(id.clone()), strength, scroll: *frames < 4 };
+        *frames = frames.saturating_add(1);
+        Some((id.clone(), m))
     }
 
     pub fn show(&mut self, ui: &mut Ui, store: &Shared, filter: &str, topo: &Topology) {
@@ -809,10 +832,14 @@ impl SensorsUi {
             }
             groups.entry(&s.group).or_default().push(s);
         }
+        let mark = self.mark(ui);
         super::smooth::vertical(ui, "sensors", false, |ui| {
             for (group, mut list) in groups {
                 list.sort_by(|a, b| natural_key(&a.name).cmp(&natural_key(&b.name)));
                 let many = list.len() > 12;
+                if mark.as_ref().is_some_and(|(id, m)| m.scroll && list.iter().any(|s| s.id == *id)) {
+                    super::theme::open_section(ui, group);
+                }
                 super::theme::collapsing(ui, group, group, !many || !filter.is_empty(), |ui| {
                     egui::Grid::new(format!("g/{group}")).num_columns(5).striped(true).spacing([14.0, 3.0]).show(ui, |ui| {
                         ui.label("");
@@ -822,7 +849,11 @@ impl SensorsUi {
                         ui.end_row();
                         for s in list {
                             let mut on = self.selected.contains(&s.id);
-                            if ui.checkbox(&mut on, &s.name).changed() {
+                            let tick = ui.checkbox(&mut on, &s.name);
+                            if let Some((_, m)) = mark.as_ref().filter(|(id, _)| *id == s.id) {
+                                m.paint(ui, tick.rect.expand2(vec2(4.0, 2.0)));
+                            }
+                            if tick.changed() {
                                 if on {
                                     self.selected.insert(s.id.clone());
                                 } else {

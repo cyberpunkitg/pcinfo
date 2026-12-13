@@ -1,8 +1,11 @@
 //! Home, the start page: the board in the middle, the live cards in a column on the right
 //! (under the board in a narrow window), and how the Checkup stands.
 
+use super::board_view::BoardView;
 use super::dashboard::{self, Names, Part};
 use super::theme::{self, icon};
+use crate::board::DeviceId;
+use crate::board::watch::Board;
 use crate::sensors::Sensor;
 use egui::{RichText, Ui};
 
@@ -15,6 +18,7 @@ const WIDE: f32 = 900.0;
 pub enum Go {
     Overview,
     Part(Part),
+    Device(DeviceId),
 }
 
 #[derive(Clone, Copy)]
@@ -39,11 +43,16 @@ impl Checkup {
 }
 
 #[derive(Default)]
-pub struct HomeUi {}
+pub struct HomeUi {
+    board: BoardView,
+    /// The card under the mouse, to light up its place on the board.
+    part: Option<Part>,
+}
 
 impl HomeUi {
-    pub fn show(&mut self, ui: &mut Ui, snap: &[Sensor], now: f64, names: &Names, checkup: Checkup) -> Option<Go> {
+    pub fn show(&mut self, ui: &mut Ui, board: &Board, snap: &[Sensor], now: f64, names: &Names, checkup: Checkup) -> Option<Go> {
         let mut go = None;
+        let mut part = None;
         let wide = ui.available_width() >= WIDE;
         if wide {
             let ev = egui::Panel::right("home-cards")
@@ -56,6 +65,7 @@ impl HomeUi {
                     super::smooth::vertical(ui, "home-cards", false, |ui| dashboard::show(ui, snap, now, names, 1, h))
                 })
                 .inner;
+            part = ev.hovered;
             go = go.or(ev.clicked.map(Go::Part));
         }
         ui.horizontal(|ui| {
@@ -64,10 +74,42 @@ impl HomeUi {
                 go = Some(Go::Overview);
             }
         });
-        if !wide {
-            let ev = super::smooth::vertical(ui, "home", false, |ui| dashboard::show(ui, snap, now, names, 2, 0.0));
+        let t = board.get();
+        let mut draw = |ui: &mut Ui, part: Option<Part>| match &t {
+            Some(t) => self.board.show(ui, board, t, snap, part),
+            None => {
+                ui.horizontal(|ui| {
+                    ui.spinner();
+                    ui.label("Looking at the board…");
+                });
+                None
+            }
+        };
+        let device = if wide {
+            let h = ui.available_height();
+            super::smooth::vertical(ui, "home", false, |ui| {
+                ui.set_max_height(h);
+                draw(ui, part)
+            })
+        } else {
+            let h = ui.available_height();
+            let (device, ev) = super::smooth::vertical(ui, "home", false, |ui| {
+                // The cards come after the board, so they light it up one frame later.
+                let device = ui.scope(|ui| {
+                    ui.set_max_height(h);
+                    draw(ui, self.part)
+                });
+                ui.add_space(8.0);
+                (device.inner, dashboard::show(ui, snap, now, names, 2, 0.0))
+            });
+            part = ev.hovered;
             go = go.or(ev.clicked.map(Go::Part));
+            device
+        };
+        if part != self.part {
+            self.part = part;
+            ui.ctx().request_repaint();
         }
-        go
+        go.or(device.map(Go::Device))
     }
 }

@@ -34,7 +34,7 @@ fn utf16z(b: &[u16]) -> String {
     String::from_utf16_lossy(&b[..end])
 }
 
-fn locate(id: &str) -> Option<u32> {
+pub(crate) fn locate(id: &str) -> Option<u32> {
     let mut inst = 0u32;
     let h = HSTRING::from(id);
     (unsafe { CM_Locate_DevNodeW(&mut inst, PCWSTR(h.as_ptr()), CM_LOCATE_DEVNODE_NORMAL) }.0 == CR_SUCCESS).then_some(inst)
@@ -62,6 +62,43 @@ pub fn device_name(inst: u32) -> String {
         (Some(f), _) => f,
         (None, Some(r)) => r,
         _ => "Unknown device".into(),
+    }
+}
+
+/// Where a USB port is, from the board's ACPI tables (`_PLD`).
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum Place {
+    Front,
+    Rear,
+    /// Reachable by the user, but the firmware does not say on which side.
+    Outside,
+    /// On the board itself (Bluetooth, LED controller), not a socket.
+    Internal,
+    #[default]
+    Unknown,
+}
+
+impl Place {
+    pub fn label(self) -> &'static str {
+        match self {
+            Place::Front => "front",
+            Place::Rear => "rear",
+            Place::Outside => "external port",
+            Place::Internal => "on the board",
+            Place::Unknown => "",
+        }
+    }
+
+    /// `_PLD` buffer: bit 64 "user visible", bits 67-69 the panel (4 front, 5 back). Many
+    /// boards leave the panel at 0 ("top") for every port, which says nothing.
+    pub fn from_pld(b: &[u8]) -> Place {
+        let Some(&v) = b.get(8) else { return Place::Unknown };
+        match (v & 1 != 0, v >> 3 & 7) {
+            (false, _) => Place::Internal,
+            (true, 4) => Place::Front,
+            (true, 5) => Place::Rear,
+            _ => Place::Outside,
+        }
     }
 }
 
@@ -98,7 +135,7 @@ pub fn ids(enumerator: &str) -> Vec<String> {
 }
 
 /// Device interface paths of a class, with the instance ID each belongs to.
-pub(super) fn interfaces(class: &GUID) -> Vec<(String, String)> {
+pub(crate) fn interfaces(class: &GUID) -> Vec<(String, String)> {
     let mut len = 0u32;
     let mut out = Vec::new();
     unsafe {
@@ -247,14 +284,49 @@ fn speed_text(p: &Port) -> String {
     }
 }
 
+/// A device on a USB port, with what hangs below it when it is a hub.
+#[derive(Clone, Debug, Default)]
+pub struct Device {
+    /// "10", or "3.1" behind the hub on port 3.
+    pub port: String,
+    pub name: String,
+    pub speed: String,
+    pub is_hub: bool,
+    pub max_power_ma: Option<u32>,
+    pub vid: u16,
+    pub pid: u16,
+    pub place: Place,
+    /// Why it is not fine: a Device Manager problem or a SuperSpeed device at USB 2.0.
+    pub trouble: Option<String>,
+    /// Supports USB 3 but runs at USB 2.0.
+    slow: bool,
+    pub children: Vec<Device>,
+}
+
+impl Device {
+    pub fn ids(&self) -> String {
+        format!("{:04X}:{:04X}", self.vid, self.pid)
+    }
+}
+
+/// A USB host controller and the devices on its root hub.
+#[derive(Clone, Debug, Default)]
+pub struct Controller {
+    pub name: String,
+    /// The controller's device node (a PCI device).
+    pub devinst: Option<u32>,
+    pub devices: Vec<Device>,
+}
+
 struct Ctx {
     by_driver: HashMap<String, Node>,
     hub_paths: HashMap<String, String>,
 }
 
-/// Rows for one hub, recursing into hubs below it.
-fn hub_rows(ctx: &Ctx, path: &str, prefix: &str, depth: usize, t: &mut Table, notes: &mut Vec<String>) {
-    let Some(hub) = Hub::open(path) else { return };
+/// The devices on one hub, recursing into hubs below it.
+fn hub_devices(ctx: &Ctx, path: &str, prefix: &str) -> Vec<Device> {
+    let Some(hub) = Hub::open(path) else { return Vec::new() };
+    let mut out = Vec::new();
     for i in 1..=hub.ports() {
         let p = hub.port(i);
         if !p.connected {
@@ -262,43 +334,31 @@ fn hub_rows(ctx: &Ctx, path: &str, prefix: &str, depth: usize, t: &mut Table, no
         }
         let port = if prefix.is_empty() { i.to_string() } else { format!("{prefix}.{i}") };
         let node = ctx.by_driver.get(&p.driver_key.to_uppercase());
-        let name = node.map(|n| n.name.clone()).unwrap_or_else(|| format!("Device {:04X}:{:04X}", p.vid, p.pid));
-        let speed = speed_text(&p);
-        let mut level = Level::Normal;
-        let mut status = String::from("OK");
-        if let Some(pr) = node.and_then(|n| n.problem) {
-            level = Level::Warn;
-            status = format!("Problem (code {pr})");
-        }
-        // A SuperSpeed device stuck at USB 2.0: wrong port, cable or hub.
-        if p.super_capable && !p.super_speed && !p.is_hub {
-            level = Level::Warn;
-            status = "Runs at USB 2.0 but supports USB 3".into();
-            notes.push(format!("{name} (port {port}) supports USB 3 but runs at USB 2.0 speed: plug it into a USB 3 port (blue/red/teal) with a USB 3 cable, without a USB 2 hub in between."));
-        }
-        let indent = "    ".repeat(depth);
-        let label = if p.is_hub { format!("{indent}{name} (hub)") } else { format!("{indent}{name}") };
-        t.row(
-            level,
-            vec![
-                port.clone(),
-                label,
-                speed,
-                p.max_power_ma.map(|m| format!("{m} mA")).unwrap_or_default(),
-                format!("{:04X}:{:04X}", p.vid, p.pid),
-                status,
-            ],
-        );
-        if p.is_hub
-            && let Some(n) = node
-            && let Some(child) = ctx.hub_paths.get(&n.id.to_uppercase())
-        {
-            hub_rows(ctx, child, &port, depth + 1, t, notes);
-        }
+        let slow = p.super_capable && !p.super_speed && !p.is_hub;
+        let trouble = if slow { Some("Runs at USB 2.0 but supports USB 3".to_string()) } else { node.and_then(|n| n.problem).map(|pr| format!("Problem (code {pr})")) };
+        let children = match node.filter(|_| p.is_hub).and_then(|n| ctx.hub_paths.get(&n.id.to_uppercase())) {
+            Some(child) => hub_devices(ctx, child, &port),
+            None => Vec::new(),
+        };
+        out.push(Device {
+            name: node.map(|n| n.name.clone()).unwrap_or_else(|| format!("Device {:04X}:{:04X}", p.vid, p.pid)),
+            speed: speed_text(&p),
+            is_hub: p.is_hub,
+            max_power_ma: p.max_power_ma,
+            vid: p.vid,
+            pid: p.pid,
+            place: node.and_then(|n| locate(&n.id)).and_then(|d| prop_raw(d, &DEVPKEY_Device_PhysicalDeviceLocation)).map(|b| Place::from_pld(&b)).unwrap_or_default(),
+            trouble,
+            slow,
+            children,
+            port,
+        });
     }
+    out
 }
 
-pub fn collect() -> Vec<Section> {
+/// Every USB host controller with its devices.
+pub fn tree() -> Vec<Controller> {
     // Every present USB device node, by driver key (what a hub port reports).
     let mut by_driver = HashMap::new();
     for id in ids("USB") {
@@ -313,35 +373,60 @@ pub fn collect() -> Vec<Section> {
     let hub_paths: HashMap<String, String> = hubs.iter().map(|(p, id)| (id.to_uppercase(), p.clone())).collect();
     let ctx = Ctx { by_driver, hub_paths };
 
-    let mut out = Vec::new();
     // Root hubs: hubs whose parent is not a USB device (it is the PCI host controller).
-    let mut roots: Vec<(String, String, String)> = Vec::new();
+    let mut roots: Vec<(String, String, Option<u32>)> = Vec::new();
     for (path, id) in &hubs {
         if !id.to_uppercase().starts_with("USB\\ROOT_HUB") {
             continue;
         }
         let Some(inst) = locate(id) else { continue };
         let mut parent = 0u32;
-        let controller = if unsafe { CM_Get_Parent(&mut parent, inst, 0) }.0 == CR_SUCCESS { device_name(parent) } else { "USB controller".into() };
-        roots.push((controller, path.clone(), id.clone()));
+        let parent = (unsafe { CM_Get_Parent(&mut parent, inst, 0) }.0 == CR_SUCCESS).then_some(parent);
+        roots.push((parent.map_or("USB controller".into(), device_name), path.clone(), parent));
     }
     roots.sort();
+    roots.into_iter().map(|(name, path, devinst)| Controller { name, devinst, devices: hub_devices(&ctx, &path, "") }).collect()
+}
+
+/// Table rows for devices and what is below them, indented by depth.
+fn rows(devices: &[Device], depth: usize, t: &mut Table, notes: &mut Vec<String>) {
+    for d in devices {
+        if d.slow {
+            notes.push(format!("{} (port {}) supports USB 3 but runs at USB 2.0 speed: plug it into a USB 3 port (blue/red/teal) with a USB 3 cable, without a USB 2 hub in between.", d.name, d.port));
+        }
+        let indent = "    ".repeat(depth);
+        t.row(
+            if d.trouble.is_some() { Level::Warn } else { Level::Normal },
+            vec![
+                d.port.clone(),
+                if d.is_hub { format!("{indent}{} (hub)", d.name) } else { format!("{indent}{}", d.name) },
+                d.speed.clone(),
+                d.max_power_ma.map(|m| format!("{m} mA")).unwrap_or_default(),
+                d.ids(),
+                d.trouble.clone().unwrap_or_else(|| "OK".into()),
+            ],
+        );
+        rows(&d.children, depth + 1, t, notes);
+    }
+}
+
+pub fn collect() -> Vec<Section> {
+    let mut out = Vec::new();
     let mut all_notes = Vec::new();
-    for (controller, path, _) in &roots {
+    let tree = tree();
+    for c in &tree {
         let mut t = Table::new(&["Port", "Device", "Speed", "Power asked", "VID:PID", "Status"]);
-        let mut notes = Vec::new();
-        hub_rows(&ctx, path, "", 0, &mut t, &mut notes);
-        let mut s = Section::new(controller.clone());
+        rows(&c.devices, 0, &mut t, &mut all_notes);
+        let mut s = Section::new(c.name.clone());
         if t.rows.is_empty() {
             s.collapsed = true;
             s.note("Nothing connected.");
         } else {
             s.table = Some(t);
         }
-        all_notes.extend(notes);
         out.push(s);
     }
-    if roots.is_empty() {
+    if tree.is_empty() {
         let mut s = Section::new("USB");
         s.note("No USB host controller found.");
         out.push(s);
@@ -402,4 +487,19 @@ fn bluetooth() -> Section {
         s.table = Some(t);
     }
     s
+}
+
+#[cfg(test)]
+mod tests {
+    use super::Place;
+
+    #[test]
+    fn port_places() {
+        let pld = |b8: u8| [0x82, 0, 0, 0, 0, 0, 0, 0, b8, 0, 0, 0x11, 0, 0, 0, 0];
+        assert_eq!(Place::from_pld(&pld(0x01)), Place::Outside); // panel "top": ASUS X870E-H
+        assert_eq!(Place::from_pld(&pld(0x00)), Place::Internal);
+        assert_eq!(Place::from_pld(&pld(0x21)), Place::Front);
+        assert_eq!(Place::from_pld(&pld(0x29)), Place::Rear);
+        assert_eq!(Place::from_pld(&[]), Place::Unknown);
+    }
 }

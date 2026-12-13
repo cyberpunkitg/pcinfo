@@ -4,6 +4,7 @@ mod adlx;
 mod autostart;
 mod card;
 mod bench;
+mod board;
 mod collect;
 mod crash;
 mod ddc;
@@ -577,6 +578,7 @@ fn dump() {
         "display": collect::display::collect(),
     });
     println!("{}", serde_json::to_string_pretty(&report).unwrap());
+    println!("board: {:#?}", board::topology::collect(false));
     print!("{}", hw::describe());
     match adlx::init() {
         Err(e) => println!("ADLX: {e}"),
