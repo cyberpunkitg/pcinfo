@@ -73,10 +73,12 @@ impl ProcessesUi {
     }
 
     fn lines(&self, procs: &[Proc], filter: &str) -> Vec<Line> {
-        let matches = |p: &Proc| filter.is_empty() || p.name.to_lowercase().contains(filter) || p.pid.to_string() == filter;
+        // "System Idle Process" is the time the CPU has nothing to do: at the top of the list
+        // it looked like the busiest program. The summary shows it as "CPU free" instead.
+        let matches = |p: &Proc| p.pid != 0 && (filter.is_empty() || p.name.to_lowercase().contains(filter) || p.pid.to_string() == filter);
         let mut lines: Vec<Line> = if self.grouped {
             let mut map: HashMap<String, Line> = HashMap::new();
-            for p in procs.iter().filter(|p| p.pid != 0 && matches(p)) {
+            for p in procs.iter().filter(|p| matches(p)) {
                 let l = map.entry(p.name.to_lowercase()).or_insert_with(|| Line { name: p.name.clone(), pid: p.pid, ..Default::default() });
                 l.count += 1;
                 l.cpu += p.cpu;
@@ -132,7 +134,8 @@ impl ProcessesUi {
                 ("Processes", (procs.len() - 1).to_string()),
                 ("Threads", threads.to_string()),
                 ("Handles", handles.to_string()),
-                ("CPU", format!("{total:.0} %")),
+                ("CPU used", format!("{:.0} %", total.round())),
+                ("CPU free", format!("{:.0} %", 100.0 - total.round())),
                 ("Memory (private)", fmt_bytes(mem)),
             ] {
                 ui.vertical(|ui| {
