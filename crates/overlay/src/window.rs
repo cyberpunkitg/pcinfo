@@ -1,14 +1,16 @@
 //! The overlay window: a small translucent panel over every other window (also over
 //! borderless fullscreen games), that mouse clicks pass through and that never takes the
-//! keyboard focus. It is a plain Win32 layered window on a thread of its own, drawn with
-//! GDI into a 32-bit bitmap with per-pixel alpha, so it keeps working while the main window
-//! is hidden in the tray and costs the game nothing but a redraw a few times a second.
+//! keyboard focus. It is a plain Win32 window on a thread of its own, drawn with GDI into a
+//! 32-bit bitmap with per-pixel alpha and shown through a swap chain (see `surface`: the
+//! classic way cost games frames), so it keeps working while the main window is hidden in
+//! the tray.
 //!
 //! Exclusive fullscreen games own the screen: nothing can be drawn over them, there the
 //! overlay is not visible (borderless / windowed is).
 
 use crate::frames::Stats;
 use crate::graph::{COLS, Mode, Plot};
+use crate::surface::Surface;
 use std::sync::atomic::{AtomicBool, AtomicIsize, Ordering};
 use std::sync::{Arc, Mutex};
 use windows::Win32::Foundation::*;
@@ -99,6 +101,7 @@ const WM_SHOW: u32 = WM_APP + 2;
 const WM_HOTKEY_SET: u32 = WM_APP + 3;
 const WM_MOVEMODE: u32 = WM_APP + 4;
 const HOTKEY_ID: i32 = 1;
+const HOTKEY_TIMER: usize = 1;
 
 /// Hotkeys to choose from. Ctrl+Shift+O is AMD Software's own overlay, Alt+Z NVIDIA's,
 /// Win+Alt+R / Win+G the Xbox Game Bar: none of these are offered.
@@ -135,6 +138,15 @@ fn register(hwnd: HWND, name: &str) {
     }
     let ok = parse_hotkey(name).is_some_and(|(m, k)| unsafe { RegisterHotKey(Some(hwnd), HOTKEY_ID, m, k) }.is_ok());
     HOTKEY_OK.store(ok, Ordering::Relaxed);
+    // Taken, often by an older copy of PC Info that is still closing: try again until it is
+    // free, or the hotkey would stay dead until the next start.
+    unsafe {
+        if ok {
+            let _ = KillTimer(Some(hwnd), HOTKEY_TIMER);
+        } else {
+            SetTimer(Some(hwnd), HOTKEY_TIMER, 2000, None);
+        }
+    }
 }
 
 struct Shared {
@@ -145,6 +157,12 @@ struct Shared {
 
 static SHARED: Mutex<Option<Arc<Shared>>> = Mutex::new(None);
 
+/// `PCINFO_OVERLAY_CLASSIC=1` draws with UpdateLayeredWindow, to compare the two.
+fn classic() -> bool {
+    static C: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    *C.get_or_init(|| std::env::var_os("PCINFO_OVERLAY_CLASSIC").is_some())
+}
+
 /// The running overlay window (hidden until [`Overlay::show`]).
 pub struct Overlay {
     hwnd: Arc<AtomicIsize>,
@@ -152,7 +170,7 @@ pub struct Overlay {
 }
 
 impl Overlay {
-    /// Creates the window on its own thread and registers Ctrl+Shift+O, which calls
+    /// Creates the window on its own thread and registers `hotkey`, which calls
     /// `on_hotkey` (from the overlay thread). Returns once the window exists.
     pub fn start(hotkey: &str, on_hotkey: impl Fn() + Send + Sync + 'static) -> Result<Overlay, String> {
         *HOTKEY.lock().unwrap() = hotkey.to_string();
@@ -170,7 +188,10 @@ impl Overlay {
                 let class = w!("PCInfoOverlay");
                 let wc = WNDCLASSW { lpfnWndProc: Some(wndproc), hInstance: inst.into(), lpszClassName: class, ..Default::default() };
                 RegisterClassW(&wc);
-                let ex = WS_EX_LAYERED | WS_EX_TRANSPARENT | WS_EX_TOPMOST | WS_EX_TOOLWINDOW | WS_EX_NOACTIVATE;
+                let mut ex = WS_EX_LAYERED | WS_EX_TRANSPARENT | WS_EX_TOPMOST | WS_EX_TOOLWINDOW | WS_EX_NOACTIVATE;
+                if !classic() {
+                    ex |= WS_EX_NOREDIRECTIONBITMAP;
+                }
                 let wnd = match CreateWindowExW(ex, class, w!("PC Info overlay"), WS_POPUP, 0, 0, 10, 10, None, None, Some(inst.into()), None) {
                     Ok(w) => w,
                     Err(e) => {
@@ -178,6 +199,10 @@ impl Overlay {
                         return;
                     }
                 };
+                if !classic() {
+                    // Layered only so that clicks pass through; the picture has its own alpha.
+                    let _ = SetLayeredWindowAttributes(wnd, COLORREF(0), 255, LWA_ALPHA);
+                }
                 h.store(wnd.0 as isize, Ordering::SeqCst);
                 register(wnd, &HOTKEY.lock().unwrap().clone());
                 let _ = tx.send(Ok(()));
@@ -244,6 +269,10 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) 
             }
             LRESULT(0)
         }
+        WM_TIMER if wp.0 == HOTKEY_TIMER => {
+            register(hwnd, &HOTKEY.lock().unwrap().clone());
+            LRESULT(0)
+        }
         WM_HOTKEY_SET => {
             register(hwnd, &HOTKEY.lock().unwrap().clone());
             LRESULT(0)
@@ -256,6 +285,9 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) 
                 // Shown again: draw even if the values did not change.
                 LAST.with(|l| *l.borrow_mut() = None);
                 redraw(hwnd);
+            } else {
+                // Hidden, the panel holds on to nothing on the GPU.
+                SURFACE.with(|s| *s.borrow_mut() = None);
             }
             LRESULT(0)
         }
@@ -419,6 +451,8 @@ thread_local! {
     static FONTS: std::cell::RefCell<Option<Fonts>> = const { std::cell::RefCell::new(None) };
     /// The bitmap of the last redraw, reused while the panel keeps its size.
     static CANVAS: std::cell::RefCell<Option<Canvas>> = const { std::cell::RefCell::new(None) };
+    /// Where the bitmap is shown, while the panel is visible.
+    static SURFACE: std::cell::RefCell<Option<Surface>> = const { std::cell::RefCell::new(None) };
     /// What was drawn last and where, to skip redraws that would change nothing.
     static LAST: std::cell::RefCell<Option<(Data, Config, isize)>> = const { std::cell::RefCell::new(None) };
     /// When the window last re-asserted being topmost.
@@ -486,13 +520,12 @@ fn redraw(hwnd: HWND) {
         keep_topmost(hwnd, false);
         return;
     }
-    CANVAS.with(|cell| {
+    let shown = CANVAS.with(|cell| {
         let mut cell = cell.borrow_mut();
-        if paint(&key.0, &cfg, &mut cell) {
-            place(hwnd, cell.as_ref().unwrap(), &cfg, mon);
-        }
+        paint(&key.0, &cfg, &mut cell) && place(hwnd, cell.as_mut().unwrap(), &cfg, mon)
     });
-    LAST.with(|l| *l.borrow_mut() = Some(key));
+    // Not shown (the graphics driver restarts): the next update tries again.
+    LAST.with(|l| *l.borrow_mut() = shown.then_some(key));
 }
 
 /// Games may make themselves topmost too: stay above them (every couple of seconds is
@@ -719,7 +752,8 @@ fn draw_graph(c: &mut Canvas, fonts: &Fonts, g: &Plot, accent: u32, (x, y, w, h)
     }
 }
 
-fn place(hwnd: HWND, c: &Canvas, cfg: &Config, mon: HMONITOR) {
+/// Puts the bitmap on the screen, in its place. False when that did not work.
+fn place(hwnd: HWND, c: &mut Canvas, cfg: &Config, mon: HMONITOR) -> bool {
     let s = |v: i32| (v as f32 * cfg.scale.clamp(0.5, 3.0)).round() as i32;
     let (w, h) = (c.w, c.h);
     // Position: the chosen corner of the monitor with the foreground window.
@@ -744,12 +778,41 @@ fn place(hwnd: HWND, c: &Canvas, cfg: &Config, mon: HMONITOR) {
         let pos = POINT { x, y };
         // While being dragged the panel stays where the mouse put it.
         let moving = MOVING.load(Ordering::SeqCst) && IsWindowVisible(hwnd).as_bool();
+        if !classic() {
+            let mut at = RECT::default();
+            let _ = GetWindowRect(hwnd, &mut at);
+            let stay = moving || (at.left, at.top) == (x, y);
+            if !stay || (at.right - at.left, at.bottom - at.top) != (w, h) {
+                let _ = SetWindowPos(hwnd, None, x, y, w, h, SWP_NOZORDER | SWP_NOACTIVATE | if stay { SWP_NOMOVE } else { SET_WINDOW_POS_FLAGS(0) });
+            }
+            let ok = show(hwnd, c);
+            keep_topmost(hwnd, false);
+            return ok;
+        }
         let size = SIZE { cx: w, cy: h };
         let src = POINT::default();
         let blend = BLENDFUNCTION { BlendOp: AC_SRC_OVER as u8, SourceConstantAlpha: 255, AlphaFormat: AC_SRC_ALPHA as u8, ..Default::default() };
         let _ = UpdateLayeredWindow(hwnd, None, if moving { None } else { Some(&pos) }, Some(&size), Some(c.dc), Some(&src), COLORREF(0), Some(&blend), ULW_ALPHA);
     }
     keep_topmost(hwnd, false);
+    true
+}
+
+/// Shows the bitmap through the swap chain, made when it is first needed and again after the
+/// graphics driver took it away.
+fn show(hwnd: HWND, c: &mut Canvas) -> bool {
+    let (w, h) = (c.w, c.h);
+    SURFACE.with(|s| {
+        let mut s = s.borrow_mut();
+        if s.is_none() {
+            *s = Surface::new(hwnd, (w, h)).ok();
+        }
+        let ok = s.as_mut().is_some_and(|s| s.show(c.px(), w, h).is_ok());
+        if !ok {
+            *s = None;
+        }
+        ok
+    })
 }
 
 /// Saves the panel for `data` as a PNG (for checking the look without a screen capture).

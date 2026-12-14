@@ -3,4 +3,5 @@
 
 pub mod frames;
 pub mod graph;
+mod surface;
 pub mod window;
