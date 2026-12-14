@@ -572,6 +572,7 @@ impl GamesUi {
             }
         });
         if new != set {
+            drop_details(&set, &mut new);
             // Choosing the first setting is meant to be used.
             g.enabled |= set.is_empty() && !new.is_empty();
             dirty = true;
@@ -598,6 +599,14 @@ fn partner(id: &str, v: i32, now: impl Fn(&str) -> Option<i32>) -> Option<(&'sta
         "chill.max" => now("chill.min").filter(|min| v < *min).map(|_| ("chill.min", v)),
         _ => None,
     }
+}
+
+/// A feature that was just given back to "All games" or switched off takes its details (Chill's
+/// minimum and maximum) with it: they are no longer shown, and would come back into force
+/// unseen once the feature is on for all games.
+fn drop_details(old: &engine::Values, new: &mut engine::Values) {
+    let given_up: Vec<String> = old.iter().filter(|(k, v)| new.get(*k) != Some(*v) && new.get(*k).is_none_or(|v| *v == 0)).map(|(k, _)| format!("{k}.")).collect();
+    new.retain(|k, _| !given_up.iter().any(|p| k.starts_with(p.as_str())));
 }
 
 /// The values to choose from; None for numbers.
@@ -806,6 +815,23 @@ mod tests {
 
     fn session(game: &str, start: &str, secs: f64) -> Session {
         serde_json::from_value(serde_json::json!({"game": game, "start": start, "secs": secs, "avg_fps": 100.0, "low1_fps": 60.0, "low01_fps": 40.0, "hitches": 0, "max_cpu_temp": null, "max_gpu_temp": null})).unwrap()
+    }
+
+    #[test]
+    fn a_feature_takes_its_details_along() {
+        let v = |l: &[(&str, i32)]| l.iter().map(|(k, v)| (k.to_string(), *v)).collect::<engine::Values>();
+        let old = v(&[("/chill", 1), ("/chill.min", 75), ("/chill.max", 75), ("/vsync", 1)]);
+        let mut new = v(&[("/chill.min", 75), ("/chill.max", 75), ("/vsync", 1)]);
+        drop_details(&old, &mut new);
+        assert_eq!(new, v(&[("/vsync", 1)]));
+        let mut new = v(&[("/chill", 0), ("/chill.min", 75), ("/chill.max", 75), ("/vsync", 1)]);
+        drop_details(&old, &mut new);
+        assert_eq!(new, v(&[("/chill", 0), ("/vsync", 1)]));
+        // Another change leaves them alone, also when the feature is on for all games only.
+        let old = v(&[("/chill.min", 75)]);
+        let mut new = v(&[("/chill.min", 75), ("/vsync", 0)]);
+        drop_details(&old, &mut new);
+        assert_eq!(new, v(&[("/chill.min", 75), ("/vsync", 0)]));
     }
 
     #[test]
