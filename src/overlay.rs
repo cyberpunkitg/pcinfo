@@ -173,6 +173,16 @@ pub fn set_on(on: bool) {
     ON.store(on, Ordering::Relaxed);
 }
 
+/// Turns the overlay on or off as the user asked (button, checkbox, hotkey) and remembers
+/// it for the next start.
+pub fn switch(on: bool) {
+    set_on(on);
+    let s = crate::ui::settings_read();
+    if s.overlay_on != on {
+        crate::ui::settings_write(&s);
+    }
+}
+
 /// Why the overlay or the frame tracing does not work, if it does not.
 pub fn error() -> Option<String> {
     ERROR.lock().unwrap_or_else(|e| e.into_inner()).clone()
@@ -302,7 +312,7 @@ fn sync_row(v: &VrrNow, frames: Option<&Stats>) -> Row {
 
 fn run(sensors: crate::sensors::Shared) {
     let mut hotkey = crate::ui::settings_read().overlay_hotkey;
-    let overlay = match Overlay::start(&hotkey, || set_on(!is_on())) {
+    let overlay = match Overlay::start(&hotkey, || switch(!is_on())) {
         Ok(o) => o,
         Err(e) => return set_error(Some(e)),
     };

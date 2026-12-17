@@ -264,6 +264,10 @@ impl App {
             });
         }
         let saved = settings_read();
+        // The overlay as it was at the last run (before anything saves the settings again).
+        if saved.overlay_on {
+            crate::overlay::set_on(true);
+        }
         theme::apply(&ctx, &saved.theme, !saved.background.is_empty());
         let mut background = theme::Background::new();
         background.set(&ctx, &saved.background, saved.background_dim);
@@ -543,7 +547,7 @@ impl App {
                 self.settings.overlay_hotkey
             ));
             if r.clicked() {
-                crate::overlay::set_on(!on);
+                crate::overlay::switch(!on);
             }
             ui.separator();
         });
@@ -734,7 +738,7 @@ impl App {
                          Visible over borderless and windowed games, not over exclusive fullscreen.",
                     );
                     if r.changed() {
-                        crate::overlay::set_on(on);
+                        crate::overlay::switch(on);
                     }
                     if let Some(e) = crate::overlay::error() {
                         ui.label(RichText::new(e).small().weak());
@@ -1566,6 +1570,9 @@ pub struct Settings {
     /// A tray notification when the driver / BIOS check finds something new.
     #[serde(default = "yes")]
     pub driver_update_toasts: bool,
+    /// The game overlay was on when PC Info last ran: it comes back on at start.
+    #[serde(default)]
+    pub overlay_on: bool,
 }
 
 
@@ -1598,7 +1605,7 @@ fn yes() -> bool {
 
 impl Default for Settings {
     fn default() -> Settings {
-        Settings { close_to_tray: true, start_as_admin: true, overlay_hotkey: default_hotkey(), overlay_refresh_ms: default_refresh(), record_sessions: false, overlay_corner: 0, overlay_pos: None, overlay_scale: 1.0, nav_collapsed: false, theme: default_theme(), background: String::new(), background_dim: default_dim(), overlay_lines: Default::default(), update_check: true, update_last: 0, driver_update_toasts: true }
+        Settings { close_to_tray: true, start_as_admin: true, overlay_hotkey: default_hotkey(), overlay_refresh_ms: default_refresh(), record_sessions: false, overlay_corner: 0, overlay_pos: None, overlay_scale: 1.0, nav_collapsed: false, theme: default_theme(), background: String::new(), background_dim: default_dim(), overlay_lines: Default::default(), update_check: true, update_last: 0, driver_update_toasts: true, overlay_on: false }
     }
 }
 
@@ -1610,12 +1617,15 @@ pub fn settings_read() -> Settings {
     settings_path().and_then(|p| std::fs::read_to_string(p).ok()).and_then(|t| serde_json::from_str(&t).ok()).unwrap_or_default()
 }
 
-fn settings_write(s: &Settings) {
+/// Saves the settings. Whether the overlay is on is taken from the overlay itself: its
+/// hotkey switches it from another thread, so the App's copy may be behind.
+pub(crate) fn settings_write(s: &Settings) {
     if let Some(p) = settings_path() {
         if let Some(d) = p.parent() {
             let _ = std::fs::create_dir_all(d);
         }
-        let _ = std::fs::write(p, serde_json::to_string_pretty(s).unwrap_or_default());
+        let s = Settings { overlay_on: crate::overlay::is_on(), ..s.clone() };
+        let _ = std::fs::write(p, serde_json::to_string_pretty(&s).unwrap_or_default());
     }
 }
 
