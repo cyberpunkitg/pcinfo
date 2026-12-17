@@ -16,6 +16,49 @@ static STEPS: Mutex<Vec<String>> = Mutex::new(Vec::new());
 /// One message box per process: a crash can set off more errors on other threads.
 static SHOWN: AtomicBool = AtomicBool::new(false);
 
+/// Why wgpu lost the device the window draws with (a graphics driver update or reset),
+/// from its device-lost callback.
+static GPU_LOST: Mutex<Option<String>> = Mutex::new(None);
+/// Set by the panic hook when the panic came from the lost device: start again instead of
+/// the error box. The value: the window was hidden in the tray.
+static RESTART: Mutex<Option<bool>> = Mutex::new(None);
+/// At most this many restarts after a lost device within an hour; after that the error box.
+const GPU_RESTARTS_PER_HOUR: u32 = 5;
+
+/// wgpu's device-lost callback (not for the device being dropped at exit).
+pub fn gpu_lost(what: String) {
+    step(&format!("GPU device lost: {what}"));
+    if let Ok(mut g) = GPU_LOST.lock() {
+        *g = Some(what);
+    }
+}
+
+/// After the window ended in a panic: whether to start again because the GPU device was
+/// lost, and if so whether the window was hidden.
+pub fn restart_after_gpu_loss() -> Option<bool> {
+    RESTART.lock().ok()?.take()
+}
+
+/// `PCINFO_GPU_RESTARTS` = "count,first unix second" of the restarts in a row.
+pub fn gpu_restarts() -> (u32, i64) {
+    let now = chrono::Utc::now().timestamp();
+    let v = std::env::var("PCINFO_GPU_RESTARTS").unwrap_or_default();
+    let mut it = v.split(',').map(|x| x.trim().parse::<i64>().ok());
+    match (it.next().flatten(), it.next().flatten()) {
+        (Some(n), Some(t)) if now - t < 3600 => (n as u32, t),
+        _ => (0, now),
+    }
+}
+
+/// A panic that means the GPU device is gone: wgpu reported it, or egui's renderer could
+/// not get a buffer from the device (what a lost device looks like to it).
+fn from_lost_gpu(msg: &str) -> bool {
+    GPU_LOST.try_lock().map(|g| g.is_some()).unwrap_or(false)
+        || msg.contains("Failed to create staging buffer")
+        || msg.to_ascii_lowercase().contains("device lost")
+        || msg.to_ascii_lowercase().contains("device is lost")
+}
+
 pub fn dir() -> Option<PathBuf> {
     Some(PathBuf::from(std::env::var_os("LOCALAPPDATA")?).join("pcinfo"))
 }
@@ -132,7 +175,14 @@ pub fn install(gui: bool) {
         // A panic on a helper thread only ends that thread (the tab or sensor it served
         // stops updating); on the main thread the program ends.
         if gui && std::thread::current().name() == Some("main") {
-            tell("an error in PC Info itself", &format!("{msg}\n({place})"), log);
+            if from_lost_gpu(&msg) && gpu_restarts().0 < GPU_RESTARTS_PER_HOUR {
+                // The graphics driver was updated or reset: main() starts PC Info again.
+                if let Ok(mut r) = RESTART.try_lock() {
+                    *r = Some(crate::tray::main_hidden());
+                }
+            } else {
+                tell("an error in PC Info itself", &format!("{msg}\n({place})"), log);
+            }
         }
         default(info);
     }));

@@ -254,6 +254,15 @@ pub struct App {
 impl App {
     pub fn new(cc: &eframe::CreationContext<'_>) -> Self {
         let ctx = cc.egui_ctx.clone();
+        // A graphics driver update or reset takes the device away; note why, so the panic
+        // that follows in egui's renderer restarts PC Info instead of reporting a crash.
+        if let Some(rs) = cc.wgpu_render_state.as_ref() {
+            rs.device.set_device_lost_callback(|reason, msg| {
+                if !matches!(reason, eframe::wgpu::DeviceLostReason::Destroyed) {
+                    crate::crash::gpu_lost(format!("{reason:?}: {msg}"));
+                }
+            });
+        }
         let saved = settings_read();
         theme::apply(&ctx, &saved.theme, !saved.background.is_empty());
         let mut background = theme::Background::new();
@@ -1332,6 +1341,11 @@ impl eframe::App for App {
                 _ => {}
             }
         });
+        // `PCINFO_CRASH_TEST=gpu-lost`: after 5 s act as if the graphics driver went away.
+        if ui.input(|i| i.time) > 5.0 && std::env::var("PCINFO_CRASH_TEST").as_deref() == Ok("gpu-lost") {
+            crate::crash::gpu_lost("Unknown: crash test".into());
+            panic!("Failed to create staging buffer for index data (crash test PCINFO_CRASH_TEST=gpu-lost)");
+        }
         self.draw(ui);
         static DRAWN: std::sync::Once = std::sync::Once::new();
         DRAWN.call_once(|| crate::crash::step("first frame drawn"));

@@ -136,6 +136,10 @@ fn main() -> eframe::Result {
     // started it may still exist, hidden, for a moment.)
     // An older build hidden in the tray is closed first, so a new build really starts.
     crate::update::after_start();
+    // After a lost GPU device (driver update): give the driver time to come back.
+    if std::env::args().any(|a| a == GPU_RESET_ARG) {
+        std::thread::sleep(std::time::Duration::from_secs(12));
+    }
     if std::env::var_os("PCINFO_RELAUNCHED").is_none() {
         tray::replace_older_instance();
     }
@@ -171,9 +175,12 @@ fn main() -> eframe::Result {
     crash::step("start");
     let renderer = graphics(&mut options);
     crash::step(&format!("renderer: {renderer}"));
-    let r = eframe::run_native("PC Info", options, Box::new(|cc| {
-        crash::step("window created");
-        Ok(Box::new(ui::App::new(cc)))
+    // A panic is caught here so the cleanup below runs for it too.
+    let r = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+        eframe::run_native("PC Info", options, Box::new(|cc| {
+            crash::step("window created");
+            Ok(Box::new(ui::App::new(cc)))
+        }))
     }));
     // A running game's own AMD settings are taken back.
     radeon::stop();
@@ -182,7 +189,28 @@ fn main() -> eframe::Result {
     fps_log::recorder().lock().unwrap_or_else(|e| e.into_inner()).stop();
     // A kernel trace session would outlive the process otherwise.
     latency::stop();
+    let r = match r {
+        Ok(r) => r,
+        Err(panic) => {
+            // The graphics driver was updated or reset under the window: start again once
+            // it is back, as it was (in the tray or not).
+            if let Some(hidden) = crash::restart_after_gpu_loss() {
+                if restart_after_gpu_loss(hidden) {
+                    return Ok(());
+                }
+                crash::message_box("PC Info stopped", "The graphics driver was updated or reset and PC Info could not start again by itself. Start it again from the Start menu.");
+                return Ok(());
+            }
+            std::panic::resume_unwind(panic);
+        }
+    };
     if let Err(e) = &r {
+        // Started again after a lost GPU device while the driver was still being installed:
+        // try again in a moment instead of switching to OpenGL for good.
+        if std::env::args().any(|a| a == GPU_RESET_ARG) && restart_after_gpu_loss(std::env::args().any(|a| a == autostart::TRAY_ARG)) {
+            crash::step(&format!("renderer failed after a GPU reset ({e}); trying again"));
+            return Ok(());
+        }
         let log = crash::write("renderer failed", &format!("{renderer}: {e}"));
         // The GPU renderer (Direct3D 12 / Vulkan through wgpu) did not start: old graphics
         // driver, a GPU without the features wgpu needs, or a remote session. OpenGL works
@@ -202,6 +230,42 @@ fn main() -> eframe::Result {
         crash::message_box("PC Info could not open its window", &format!("{e}{where_}\n\nUpdating the graphics driver usually helps."));
     }
     r
+}
+
+/// Argument of a copy started after the GPU device was lost: it waits for the driver first.
+const GPU_RESET_ARG: &str = "--gpu-reset";
+
+/// Starts PC Info again after the GPU device was lost, with this copy's arguments (minus the
+/// ones of earlier restarts), hidden in the tray if `hidden`. The new copy waits for this
+/// one to quit and for the driver to settle.
+fn restart_after_gpu_loss(hidden: bool) -> bool {
+    let (n, first) = crash::gpu_restarts();
+    if n >= 5 {
+        return false;
+    }
+    let Ok(exe) = std::env::current_exe() else { return false };
+    let mut args: Vec<String> = Vec::new();
+    let mut it = std::env::args().skip(1);
+    while let Some(a) = it.next() {
+        if a == update::AFTER_UPDATE_ARG {
+            it.next();
+        } else if a != autostart::TRAY_ARG && a != GPU_RESET_ARG {
+            args.push(a);
+        }
+    }
+    if hidden {
+        args.push(autostart::TRAY_ARG.into());
+    }
+    args.extend([GPU_RESET_ARG.into(), update::AFTER_UPDATE_ARG.into(), std::process::id().to_string()]);
+    crash::step(&format!("starting again after a lost GPU device ({})", if hidden { "in the tray" } else { "with the window" }));
+    std::process::Command::new(exe)
+        .args(args)
+        .env("PCINFO_GPU_RESTARTS", format!("{},{first}", n + 1))
+        // Same rights as this copy: no UAC prompt in the middle of a driver update.
+        .env("PCINFO_NO_ELEVATE", "1")
+        .env_remove("PCINFO_CRASH_TEST")
+        .spawn()
+        .is_ok()
 }
 
 /// (vendor id, device id, name) of the GPU that drives the main screen, when the PC has more
