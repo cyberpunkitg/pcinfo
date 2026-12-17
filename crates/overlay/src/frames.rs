@@ -13,7 +13,7 @@
 
 use std::collections::HashMap;
 use std::sync::{Mutex, OnceLock};
-use windows::Win32::Foundation::{ERROR_ALREADY_EXISTS, ERROR_SUCCESS, WIN32_ERROR};
+use windows::Win32::Foundation::{ERROR_ACCESS_DENIED, ERROR_ALREADY_EXISTS, ERROR_SUCCESS, WIN32_ERROR};
 use windows::Win32::System::Diagnostics::Etw::*;
 use windows::core::{GUID, PCWSTR, PWSTR};
 
@@ -23,6 +23,29 @@ const DXGI_PRESENT_START: u16 = 42;
 const D3D9_PRESENT_START: u16 = 1;
 
 const SESSION: &str = "PC Info frame times";
+/// Microsoft-Windows-DxgKrnl: the kernel side of every present (diagnostics only).
+const DXGKRNL: GUID = GUID::from_u128(0x802ec45a_1e99_4b83_9920_87c98277ba9d);
+
+/// The session's name: `PCINFO_ETW_SESSION` lets `--fps` run beside a PC Info that traces.
+fn session_name() -> String {
+    std::env::var("PCINFO_ETW_SESSION").ok().filter(|s| !s.is_empty()).unwrap_or_else(|| SESSION.to_string())
+}
+
+/// `PCINFO_ETW_ALL=1` (`--fps` diagnostics): no event filter, DxgKrnl too, and every event
+/// counted per provider, event id and process.
+static ALL: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
+fn counts_map() -> &'static Mutex<HashMap<(&'static str, u16, u32), u64>> {
+    static M: OnceLock<Mutex<HashMap<(&'static str, u16, u32), u64>>> = OnceLock::new();
+    M.get_or_init(|| Mutex::new(HashMap::new()))
+}
+
+/// (provider, event id, process id, events) seen in `PCINFO_ETW_ALL` mode, most first.
+pub fn counts() -> Vec<(&'static str, u16, u32, u64)> {
+    let mut v: Vec<_> = counts_map().lock().unwrap_or_else(|e| e.into_inner()).iter().map(|(&(p, id, pid), &n)| (p, id, pid, n)).collect();
+    v.sort_by(|a, b| b.3.cmp(&a.3));
+    v
+}
 /// Presents kept per process: 20 s (the longest graph window) at 400 fps.
 const KEEP: usize = 8192;
 /// How far back the statistics look (seconds).
@@ -98,6 +121,18 @@ unsafe extern "system" fn on_event(rec: *mut EVENT_RECORD) {
     let Some(r) = (unsafe { rec.as_ref() }) else { return };
     let h = &r.EventHeader;
     let id = h.EventDescriptor.Id;
+    if ALL.load(std::sync::atomic::Ordering::Relaxed) {
+        let prov = if h.ProviderId == DXGI {
+            "DXGI"
+        } else if h.ProviderId == D3D9 {
+            "D3D9"
+        } else if h.ProviderId == DXGKRNL {
+            "DxgKrnl"
+        } else {
+            "other"
+        };
+        *counts_map().lock().unwrap_or_else(|e| e.into_inner()).entry((prov, id, h.ProcessId)).or_insert(0) += 1;
+    }
     let ours = (h.ProviderId == DXGI && id == DXGI_PRESENT_START) || (h.ProviderId == D3D9 && id == D3D9_PRESENT_START);
     if !ours {
         return;
@@ -169,7 +204,7 @@ fn wide(s: &str) -> Vec<u16> {
 
 /// EVENT_TRACE_PROPERTIES followed by room for the session name, as ETW wants it.
 fn properties() -> Vec<u8> {
-    let name_bytes = (SESSION.len() + 1) * 2;
+    let name_bytes = (session_name().encode_utf16().count() + 1) * 2;
     let size = size_of::<EVENT_TRACE_PROPERTIES>() + name_bytes;
     let mut buf = vec![0u8; size];
     let p = buf.as_mut_ptr() as *mut EVENT_TRACE_PROPERTIES;
@@ -200,7 +235,7 @@ fn check(r: WIN32_ERROR, what: &str) -> Result<(), String> {
 /// Stops a session of ours left over from a run that did not end cleanly.
 fn stop_old() {
     let mut props = properties();
-    let name = wide(SESSION);
+    let name = wide(&session_name());
     unsafe {
         let _ = ControlTraceW(CONTROLTRACE_HANDLE::default(), PCWSTR(name.as_ptr()), props.as_mut_ptr() as *mut _, EVENT_TRACE_CONTROL_STOP);
     }
@@ -208,7 +243,9 @@ fn stop_old() {
 
 /// Starts collecting present events of every program.
 pub fn start() -> Result<Frames, String> {
-    let name = wide(SESSION);
+    let all = std::env::var("PCINFO_ETW_ALL").is_ok_and(|v| v == "1");
+    ALL.store(all, std::sync::atomic::Ordering::Relaxed);
+    let name = wide(&session_name());
     let mut props = properties();
     let mut session = CONTROLTRACE_HANDLE::default();
     let mut r = unsafe { StartTraceW(&mut session, PCWSTR(name.as_ptr()), props.as_mut_ptr() as *mut _) };
@@ -232,13 +269,18 @@ pub fn start() -> Result<Frames, String> {
         let mut filter = EventIdFilter { filter_in: 1, reserved: 0, count: 1, id };
         let desc = EVENT_FILTER_DESCRIPTOR { Ptr: &mut filter as *mut _ as u64, Size: size_of::<EventIdFilter>() as u32, Type: EVENT_FILTER_TYPE_EVENT_ID };
         let params = ENABLE_TRACE_PARAMETERS { Version: ENABLE_TRACE_PARAMETERS_VERSION_2, EnableFilterDesc: &desc as *const _ as *mut _, FilterDescCount: 1, ..Default::default() };
-        let mut r = unsafe { EnableTraceEx2(session, &guid, EVENT_CONTROL_CODE_ENABLE_PROVIDER.0, 5, 0, 0, 0, Some(&params)) };
+        let mut r = if all { ERROR_ACCESS_DENIED } else { unsafe { EnableTraceEx2(session, &guid, EVENT_CONTROL_CODE_ENABLE_PROVIDER.0, 5, 0, 0, 0, Some(&params)) } };
         if r != ERROR_SUCCESS {
             r = unsafe { EnableTraceEx2(session, &guid, EVENT_CONTROL_CODE_ENABLE_PROVIDER.0, 5, 0, 0, 0, None) };
         }
         check(r, &format!("enabling {what} events")).map_err(stop)?;
     }
-    let mut name_buf = wide(SESSION);
+    if all {
+        // Keywords Base | Present, as PresentMon asks for them.
+        let r = unsafe { EnableTraceEx2(session, &DXGKRNL, EVENT_CONTROL_CODE_ENABLE_PROVIDER.0, 5, 0x0800_0001, 0, 0, None) };
+        check(r, "enabling DxgKrnl events").map_err(stop)?;
+    }
+    let mut name_buf = wide(&session_name());
     let mut log = EVENT_TRACE_LOGFILEW { LoggerName: PWSTR(name_buf.as_mut_ptr()), ..Default::default() };
     log.Anonymous1.ProcessTraceMode = PROCESS_TRACE_MODE_REAL_TIME | PROCESS_TRACE_MODE_EVENT_RECORD | PROCESS_TRACE_MODE_RAW_TIMESTAMP;
     log.Anonymous2.EventRecordCallback = Some(on_event);

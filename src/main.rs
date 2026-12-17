@@ -497,6 +497,15 @@ fn fps_cli(secs: u64, file: Option<&str>) {
                 put(line);
             }
             put(format!("events delivered: {}", pcinfo_overlay::frames::EVENTS.load(std::sync::atomic::Ordering::Relaxed)));
+            // PCINFO_ETW_ALL=1: which providers and events each program sent.
+            let counts = pcinfo_overlay::frames::counts();
+            if !counts.is_empty() {
+                let names: std::collections::HashMap<u32, String> = procs::list_once().into_iter().map(|p| (p.pid, p.name)).collect();
+                put("events by provider / id / process (most first):".into());
+                for (prov, id, pid, n) in counts.into_iter().take(60) {
+                    put(format!("  {prov:8} {id:>5}  {:>7}  {} ({pid})", n, names.get(&pid).map_or("?", |s| s.as_str())));
+                }
+            }
         }
     }
     if let Some(p) = file {
