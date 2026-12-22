@@ -169,12 +169,13 @@ pub fn is_admin() -> bool {
     unsafe { IsUserAnAdmin().as_bool() }
 }
 
-/// Starts a second, elevated copy of this program (UAC prompt) with the same command-line
-/// arguments. Returns true if it launched; false if UAC was declined or it failed.
-pub fn relaunch_as_admin() -> bool {
+/// Starts an elevated copy of this program (UAC prompt) that takes over from this one, with
+/// the same command-line arguments, in the tray if `hidden`. Returns true if it launched
+/// (this copy has to quit then); false if UAC was declined or it failed.
+pub fn relaunch_as_admin(hidden: bool) -> bool {
     let Ok(exe) = std::env::current_exe() else { return false };
     let exe = HSTRING::from(exe.as_os_str());
-    let args = HSTRING::from(quote_args(std::env::args().skip(1)));
+    let args = HSTRING::from(quote_args(crate::update::restart_args(hidden).into_iter()));
     let r = unsafe { ShellExecuteW(None, &HSTRING::from("runas"), &exe, &args, PCWSTR::null(), SW_SHOWNORMAL) };
     r.0 as isize > 32
 }

@@ -19,6 +19,7 @@ mod nvml;
 mod overlay;
 mod providers;
 mod sensors;
+mod single;
 mod stress;
 mod pawnio;
 mod procs;
@@ -131,34 +132,40 @@ fn main() -> eframe::Result {
         tuning::guard::run_startup();
         return Ok(());
     }
-    // Started again while a copy waits hidden in the tray: bring that one back instead.
-    // (Not when this process is the OpenGL restart below: the window of the copy that
-    // started it may still exist, hidden, for a moment.)
-    // An older build hidden in the tray is closed first, so a new build really starts.
-    crate::update::after_start();
+    // `--tray` (the "Start with Windows" task): start hidden in the tray.
+    let in_tray = std::env::args().any(|a| a == autostart::TRAY_ARG);
+    // Test copies run beside the real one and leave it alone.
+    let test = std::env::var_os("PCINFO_RELAUNCHED").is_some();
+    // Ask for administrator rights once at start (setting, on by default). Test copies and
+    // PCINFO_NO_ELEVATE=1 skip it.
+    let elevate = !win::is_admin() && !test && std::env::var_os("PCINFO_NO_ELEVATE").is_none() && ui::settings_read().start_as_admin;
+    // Started by a copy that is quitting (rights, update, lost GPU device): wait for it.
+    let mut previous = update::after_start();
+    // An older build hidden in the tray is closed first, so a new build really starts. If it
+    // has administrator rights and this copy does not, the elevated copy closes it.
+    if !test {
+        match tray::replace_older_instance() {
+            tray::Older::Closed => previous = previous.or(Some(false)),
+            tray::Older::Left if elevate && win::relaunch_as_admin(in_tray) => return Ok(()),
+            _ => {}
+        }
+    }
+    // PC Info already runs: that copy shows its window (not for a second `--tray` start,
+    // which nobody sees) and this one is done.
+    if !single::claim(previous, !in_tray) {
+        return Ok(());
+    }
+    if !test && previous != Some(true) && tray::show_other_instance() {
+        return Ok(());
+    }
+    // If UAC is declined this copy goes on without the rights.
+    if elevate && win::relaunch_as_admin(in_tray) {
+        return Ok(());
+    }
     // After a lost GPU device (driver update): give the driver time to come back.
     if std::env::args().any(|a| a == GPU_RESET_ARG) {
         std::thread::sleep(std::time::Duration::from_secs(12));
     }
-    if std::env::var_os("PCINFO_RELAUNCHED").is_none() {
-        tray::replace_older_instance();
-    }
-    if std::env::var_os("PCINFO_RELAUNCHED").is_none() && tray::show_other_instance() {
-        return Ok(());
-    }
-    // Ask for administrator rights once at start (setting, on by default). If UAC is
-    // declined this copy goes on without them. Test copies (PCINFO_RELAUNCHED) and
-    // PCINFO_NO_ELEVATE=1 skip it.
-    if !win::is_admin()
-        && std::env::var_os("PCINFO_RELAUNCHED").is_none()
-        && std::env::var_os("PCINFO_NO_ELEVATE").is_none()
-        && ui::settings_read().start_as_admin
-        && win::relaunch_as_admin()
-    {
-        return Ok(());
-    }
-    // `--tray` (the "Start with Windows" task): start hidden in the tray.
-    let in_tray = std::env::args().any(|a| a == autostart::TRAY_ARG);
     let mut options = eframe::NativeOptions {
         viewport: egui::ViewportBuilder::default()
             // eframe still shows the window after its first frame; the app hides it then.
@@ -221,7 +228,7 @@ fn main() -> eframe::Result {
                 let _ = std::fs::write(&m, format!("{e}"));
             }
             if let Ok(exe) = std::env::current_exe()
-                && std::process::Command::new(exe).args(std::env::args().skip(1)).env("PCINFO_GFX", "gl").env("PCINFO_RELAUNCHED", "1").spawn().is_ok()
+                && std::process::Command::new(exe).args(update::restart_args(in_tray)).env("PCINFO_GFX", "gl").env("PCINFO_NO_ELEVATE", "1").spawn().is_ok()
             {
                 return Ok(());
             }
@@ -244,19 +251,8 @@ fn restart_after_gpu_loss(hidden: bool) -> bool {
         return false;
     }
     let Ok(exe) = std::env::current_exe() else { return false };
-    let mut args: Vec<String> = Vec::new();
-    let mut it = std::env::args().skip(1);
-    while let Some(a) = it.next() {
-        if a == update::AFTER_UPDATE_ARG {
-            it.next();
-        } else if a != autostart::TRAY_ARG && a != GPU_RESET_ARG {
-            args.push(a);
-        }
-    }
-    if hidden {
-        args.push(autostart::TRAY_ARG.into());
-    }
-    args.extend([GPU_RESET_ARG.into(), update::AFTER_UPDATE_ARG.into(), std::process::id().to_string()]);
+    let mut args = update::restart_args(hidden);
+    args.push(GPU_RESET_ARG.into());
     crash::step(&format!("starting again after a lost GPU device ({})", if hidden { "in the tray" } else { "with the window" }));
     std::process::Command::new(exe)
         .args(args)

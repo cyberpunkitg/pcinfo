@@ -99,31 +99,47 @@ fn install_to(r: &Release, exe: &std::path::Path) -> Result<(), String> {
     Ok(())
 }
 
-/// Starts the (new) exe with this copy's arguments; it waits until this one has quit.
-pub fn restart() -> bool {
-    let Ok(exe) = std::env::current_exe() else { return false };
-    let mut args: Vec<String> = Vec::new();
-    let mut it = std::env::args().skip(1);
-    while let Some(a) = it.next() {
+/// The arguments for a copy that takes over from this one: the same, minus the ones of
+/// earlier restarts, hidden in the tray if `hidden`. It waits until this one has quit, so
+/// it does not take this one for a second PC Info and quit itself (`single`).
+pub fn restart_args(hidden: bool) -> Vec<String> {
+    take_over_args(std::env::args().skip(1), hidden, std::process::id())
+}
+
+fn take_over_args(mut old: impl Iterator<Item = String>, hidden: bool, pid: u32) -> Vec<String> {
+    let mut args = Vec::new();
+    while let Some(a) = old.next() {
         if a == AFTER_UPDATE_ARG {
-            it.next();
-        } else {
+            old.next();
+        } else if a != crate::autostart::TRAY_ARG && a != crate::GPU_RESET_ARG {
             args.push(a);
         }
     }
-    args.push(AFTER_UPDATE_ARG.into());
-    args.push(std::process::id().to_string());
-    std::process::Command::new(exe).args(args).spawn().is_ok()
+    if hidden {
+        args.push(crate::autostart::TRAY_ARG.into());
+    }
+    args.extend([AFTER_UPDATE_ARG.into(), pid.to_string()]);
+    args
 }
 
-/// At start: wait for the copy that installed this one to quit, and delete its file.
-pub fn after_start() {
-    if let Some(pid) = std::env::args().skip_while(|a| a != AFTER_UPDATE_ARG).nth(1).and_then(|p| p.parse::<u32>().ok()) {
-        use windows::Win32::Foundation::CloseHandle;
+/// Starts the (new) exe with this copy's arguments; it waits until this one has quit.
+pub fn restart() -> bool {
+    let Ok(exe) = std::env::current_exe() else { return false };
+    std::process::Command::new(exe).args(restart_args(crate::tray::main_hidden())).spawn().is_ok()
+}
+
+/// At start: wait for the copy that started this one (`restart_args`) to quit, and delete
+/// the file an update left. None if this is a normal start, else whether that copy still
+/// runs after 15 s.
+pub fn after_start() -> Option<bool> {
+    let previous = std::env::args().skip_while(|a| a != AFTER_UPDATE_ARG).nth(1).and_then(|p| p.parse::<u32>().ok());
+    let mut runs = false;
+    if let Some(pid) = previous {
+        use windows::Win32::Foundation::{CloseHandle, WAIT_TIMEOUT};
         use windows::Win32::System::Threading::{OpenProcess, PROCESS_SYNCHRONIZE, WaitForSingleObject};
         unsafe {
             if let Ok(h) = OpenProcess(PROCESS_SYNCHRONIZE, false, pid) {
-                WaitForSingleObject(h, 15_000);
+                runs = WaitForSingleObject(h, 15_000) == WAIT_TIMEOUT;
                 let _ = CloseHandle(h);
             }
         }
@@ -134,6 +150,7 @@ pub fn after_start() {
             let _ = std::fs::remove_file(old);
         }
     }
+    previous.map(|_| runs)
 }
 
 fn sha256(data: &[u8]) -> Result<String, String> {
@@ -213,6 +230,15 @@ fn get(url: &str, header: Option<&str>, limit: usize) -> Result<Vec<u8>, String>
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn restart_arguments() {
+        let args = |old: &[&str], hidden| take_over_args(old.iter().map(|a| a.to_string()), hidden, 7).join(" ");
+        assert_eq!(args(&[], false), "--after-update 7");
+        // The old copy's id must not stay: the new one would wait for the wrong process.
+        assert_eq!(args(&["--tray", "--after-update", "5", "--gpu-reset", "--tab", "cpu"], false), "--tab cpu --after-update 7");
+        assert_eq!(args(&["--after-update", "5"], true), "--tray --after-update 7");
+    }
 
     #[test]
     fn versions() {

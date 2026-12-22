@@ -91,23 +91,62 @@ fn main_window() -> Option<HWND> {
 }
 
 fn bring_back(w: HWND) {
+    use windows::Win32::UI::Input::KeyboardAndMouse::{INPUT, INPUT_MOUSE, SendInput};
     unsafe {
         let _ = ShowWindow(w, SW_SHOW);
         if IsIconic(w).as_bool() {
             let _ = ShowWindow(w, SW_RESTORE);
         }
         let _ = SetForegroundWindow(w);
+        if GetForegroundWindow() == w {
+            return;
+        }
+        // Windows gives the focus only to a program the user has just used, which is not the
+        // case when a macro key starts PC Info again. An empty mouse event (no movement, no
+        // button) makes this process the last one with input.
+        SendInput(&[INPUT { r#type: INPUT_MOUSE, ..Default::default() }], size_of::<INPUT>() as i32);
+        let _ = SetForegroundWindow(w);
+        if GetForegroundWindow() != w {
+            // Still refused (a program with administrator rights in front of a copy without
+            // them): at least put the window above the others.
+            for after in [HWND_TOPMOST, HWND_NOTOPMOST] {
+                let _ = SetWindowPos(w, Some(after), 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE);
+            }
+        }
     }
 }
 
-pub fn show_main() {
-    if let Some(w) = main_window() {
+/// Shows the main window in front, from the tray or minimised. False if there is none (yet).
+pub fn show_main() -> bool {
+    let w = main_window();
+    if let Some(w) = w {
         bring_back(w);
     }
+    w.is_some()
 }
 
-/// If another PC Info is running hidden in the tray, shows it and returns true (so this
-/// copy can exit instead of adding a second icon). A visible second copy is left alone.
+/// Set when PC Info was started again while this copy ran: the window is wanted.
+static WANTED: AtomicBool = AtomicBool::new(false);
+
+/// PC Info was started again (`single`): shows the window, waiting for it if this copy is
+/// still starting.
+pub fn show_when_ready() {
+    WANTED.store(true, Ordering::Relaxed);
+    while !QUITTING.load(Ordering::Relaxed) && !show_main() {
+        std::thread::sleep(std::time::Duration::from_millis(100));
+    }
+}
+
+/// `--tray`: hides the window after the first frames, unless it was asked for meanwhile.
+pub fn hide_at_start() {
+    if !WANTED.load(Ordering::Relaxed) {
+        hide_main();
+    }
+}
+
+/// If a PC Info up to 0.1.23 is running hidden in the tray, shows it and returns true (so
+/// this copy can exit instead of adding a second icon). Newer ones are found by `single`;
+/// those old ones do not hold its mutex. A visible old copy is left alone.
 pub fn show_other_instance() -> bool {
     let me = std::process::id();
     for (w, pid) in pcinfo_windows() {
@@ -127,14 +166,22 @@ pub fn show_other_instance() -> bool {
     false
 }
 
+/// What `replace_older_instance` did.
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub enum Older {
+    None,
+    Closed,
+    /// It has administrator rights and this copy does not.
+    Left,
+}
+
 /// When a copy started before this exe was built waits hidden in the tray (an older build,
 /// e.g. after an update), closes it so this one takes over instead of showing the old one.
-/// Returns true if it closed one. Its tray icon is removed first (WM_CLOSE to the tray
-/// window), then the process ends.
-pub fn replace_older_instance() -> bool {
+/// Its tray icon is removed first (WM_CLOSE to the tray window), then the process ends.
+pub fn replace_older_instance() -> Older {
     use windows::Win32::Foundation::{CloseHandle, FILETIME};
     use windows::Win32::System::Threading::{GetProcessTimes, OpenProcess, PROCESS_QUERY_LIMITED_INFORMATION};
-    let Some(built) = std::env::current_exe().ok().and_then(|p| std::fs::metadata(p).ok()?.modified().ok()) else { return false };
+    let Some(built) = std::env::current_exe().ok().and_then(|p| std::fs::metadata(p).ok()?.modified().ok()) else { return Older::None };
     let me = std::process::id();
     let started = |pid: u32| -> Option<std::time::SystemTime> {
         unsafe {
@@ -149,7 +196,7 @@ pub fn replace_older_instance() -> bool {
             Some(std::time::UNIX_EPOCH + std::time::Duration::from_micros(unix))
         }
     };
-    let mut closed = false;
+    let mut found = Older::None;
     for (w, pid) in pcinfo_windows() {
         if pid == me || unsafe { IsWindowVisible(w) }.as_bool() || !started(pid).is_some_and(|t| t < built) {
             continue;
@@ -166,11 +213,9 @@ pub fn replace_older_instance() -> bool {
             }
         }
         std::thread::sleep(std::time::Duration::from_millis(400));
-        if crate::procs::terminate(pid).is_ok() {
-            closed = true;
-        }
+        found = if crate::procs::terminate(pid).is_ok() { Older::Closed } else { Older::Left };
     }
-    closed
+    found
 }
 
 /// The window is in the tray or minimised, so drawing it would be for nobody.
@@ -201,7 +246,7 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) 
         WM_TRAY => {
             let ev = (lp.0 & 0xFFFF) as u32;
             if ev == WM_LBUTTONUP || ev == WM_LBUTTONDBLCLK {
-                show_main();
+                let _ = show_main();
             } else if ev == WM_RBUTTONUP || ev == WM_CONTEXTMENU {
                 unsafe {
                     let menu = CreatePopupMenu().unwrap_or_default();
@@ -215,10 +260,12 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) 
                     let cmd = TrackPopupMenu(menu, TPM_RETURNCMD | TPM_RIGHTBUTTON, pt.x, pt.y, Some(0), hwnd, None);
                     let _ = DestroyMenu(menu);
                     match cmd.0 as usize {
-                        ID_OPEN => show_main(),
+                        ID_OPEN => {
+                            let _ = show_main();
+                        }
                         ID_EXIT => {
                             QUITTING.store(true, Ordering::Relaxed);
-                            show_main();
+                            let _ = show_main();
                             if let Some(f) = ON_EXIT.get() {
                                 f();
                             }

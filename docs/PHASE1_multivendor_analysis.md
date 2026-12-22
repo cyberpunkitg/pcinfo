@@ -715,3 +715,26 @@ License Agreement: использование «только на платфор
 reliable), so 0.1.18 reverts it (8e37038, 8a53a49) and the v0.1.17 release was deleted.
 0.1.18 is 0.1.16's code under a higher number, so copies on 0.1.17 update to it.
 Leftover `nexus_*` keys in `settings.json` are ignored.
+
+## 38. Single instance
+
+`single.rs`: a named mutex and an auto-reset event in the session's namespace (`Local\PCInfo.Single`,
+`....Show`), held by a thread of their own, checked in `main` after the command-line modes and before
+the UAC question, the window, the tray icon and the sensors.
+
+- **Second start**: sets the event and quits (about 30 ms); with `--tray` it quits without showing
+  anything. The first copy calls `tray::show_main`, the same as a click on the tray icon; if it is
+  still starting, it shows the window once there is one.
+- **Rights**: both objects have an explicit DACL (interactive users may wait and signal) and a medium
+  label. Without it a copy without rights cannot signal an elevated one, and it cannot show the
+  window itself either (UIPI), which is why a second icon appeared before.
+- **Focus**: a program started by a macro key may not pass the focus on. `bring_back` then sends an
+  empty mouse event before `SetForegroundWindow`; if Windows still refuses, the window is only put
+  above the others.
+- **Restarts** (administrator rights, update, lost GPU device, OpenGL): all use
+  `update::restart_args`, i.e. `--after-update <pid>`; the new copy waits for the old process and
+  for its mutex. If the old one still hangs after 15 s, the new one goes on and takes the mutex later.
+- **Older builds**: `replace_older_instance` and `show_other_instance` stay for copies up to 0.1.23,
+  which hold no mutex. An old copy with its window open is not found: quit it once by hand.
+- **Tests**: `PCINFO_RELAUNCHED` copies skip the check; with `PCINFO_INSTANCE=<name>` they get a
+  mutex of their own, so the check can be tried beside the real copy.

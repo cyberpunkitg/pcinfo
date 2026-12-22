@@ -130,6 +130,10 @@ running. Both are checkboxes at the bottom of the tab list ("Start as administra
 `%LOCALAPPDATA%\pcinfo\settings.json`; `PCINFO_NO_ELEVATE=1` skips the UAC question once. Command-line runs
 (`--dump`, `--hwtest`, `--stress`...) never ask.
 
+**One copy at a time**: starting `pcinfo.exe` again (from a shortcut or a macro key) shows the window of the copy that
+already runs, also from the tray and when that copy has administrator rights, and quits. Command-line runs are not
+affected.
+
 **Start with Windows** (switch at the bottom of the tab list): a Task Scheduler task named "PC Info" starts PC Info
 hidden in the tray (`pcinfo --tray`) 10 s after you log on, with administrator rights and without a UAC prompt.
 Turning it on needs PC Info to run as administrator once. The task has no time limit and also runs on battery; if

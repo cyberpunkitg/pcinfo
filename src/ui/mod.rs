@@ -439,7 +439,7 @@ impl App {
             }
             if !self.admin {
                 ui.separator();
-                if ui.button(format!("{} Restart as administrator", theme::icon::SHIELD_CHECK)).on_hover_text("Not running as administrator: memory timings, CPU sensors and disk health are hidden.").clicked() && win::relaunch_as_admin() {
+                if ui.button(format!("{} Restart as administrator", theme::icon::SHIELD_CHECK)).on_hover_text("Not running as administrator: memory timings, CPU sensors and disk health are hidden.").clicked() && win::relaunch_as_admin(false) {
                     // Exit for real, not to the tray.
                     crate::tray::QUITTING.store(true, std::sync::atomic::Ordering::Relaxed);
                     ui.ctx().send_viewport_cmd(egui::ViewportCommand::Close);
@@ -974,7 +974,7 @@ impl App {
                             display_ui.panel(ui, gdi, &s.title);
                         }
                     });
-                    if restart && win::relaunch_as_admin() {
+                    if restart && win::relaunch_as_admin(false) {
                         crate::tray::QUITTING.store(true, std::sync::atomic::Ordering::Relaxed);
                         ui.ctx().send_viewport_cmd(egui::ViewportCommand::Close);
                     }
@@ -1390,7 +1390,7 @@ impl App {
         if self.hide_in > 0 {
             self.hide_in -= 1;
             if self.hide_in == 0 {
-                crate::tray::hide_main();
+                crate::tray::hide_at_start();
             } else {
                 ui.ctx().request_repaint();
             }
